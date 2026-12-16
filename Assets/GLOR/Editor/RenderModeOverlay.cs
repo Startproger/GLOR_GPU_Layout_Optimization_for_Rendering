@@ -23,7 +23,7 @@ namespace Glor.Editor
                 text = "HDRP",
                 tooltip = "Open Time Ghost with High Definition Render Pipeline. Edit mode only."
             };
-            var modes = new List<RenderMode> { RenderMode.Unity, RenderMode.Glor01, RenderMode.Glor02 };
+            var modes = new List<RenderMode> { RenderMode.Unity, RenderMode.Glor01, RenderMode.Glor02, RenderMode.Glor03 };
             var vegetation = new PopupField<RenderMode>(modes, VegetationField.Mode, ModeLabel, ModeLabel)
             {
                 tooltip = "Select the Time Ghost vegetation renderer."
@@ -55,6 +55,7 @@ namespace Glor.Editor
         {
             RenderMode.Glor01 => "GLOR 0.1",
             RenderMode.Glor02 => "GLOR 0.2",
+            RenderMode.Glor03 => "GLOR 0.3",
             _ => "Unity"
         };
 

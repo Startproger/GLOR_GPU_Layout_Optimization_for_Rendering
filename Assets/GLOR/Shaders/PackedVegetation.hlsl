@@ -10,6 +10,8 @@ struct GlorInstance
 };
 
 StructuredBuffer<GlorInstance> _GlorInstances;
+StructuredBuffer<uint> _GlorVisibleInstances;
+uint _GlorUseVisibleInstances;
 int _GlorFirstInstance;
 float4x4 _GlorFieldToWorld;
 float4x4 _GlorWorldToField;
@@ -18,7 +20,10 @@ static float4x4 glorWorldToObject;
 
 void GlorSetup()
 {
-    GlorInstance instance = _GlorInstances[_GlorFirstInstance + unity_InstanceID];
+    uint index = _GlorFirstInstance + unity_InstanceID;
+    if (_GlorUseVisibleInstances != 0)
+        index = _GlorVisibleInstances[index];
+    GlorInstance instance = _GlorInstances[index];
     float scale = (instance.scaleAndYaw & 255u) * (1.0 / 64.0);
     float angle = ((instance.scaleAndYaw >> 8) & 65535u) * (TWO_PI / 65536.0);
     float s, c;

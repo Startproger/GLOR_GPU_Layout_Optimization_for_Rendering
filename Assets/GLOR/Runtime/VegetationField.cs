@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03 }
 
         [Serializable]
         public struct Species
@@ -33,7 +33,7 @@ namespace Glor
         [SerializeField, Range(0.1f, 1f)] private float density = 1f;
         [SerializeField, Range(0.25f, 2f)] private float range = 1f;
 
-        private struct Cell
+        internal struct Cell
         {
             public int species;
             public int first;
@@ -53,6 +53,7 @@ namespace Glor
         private Region[] regions;
         private NativeArray<Matrix4x4> transforms;
         private PackedVegetation packed;
+        private IndirectVegetation indirect;
         private RenderMode? loadedMode;
         private int pointCount;
         private float maxDistance;
@@ -67,6 +68,7 @@ namespace Glor
         public RenderMode ActiveMode { get; private set; }
         public int PointCount => pointCount;
         public long PackedBufferBytes => packed == null ? 0 : (long)pointCount * PackedVegetation.Stride;
+        public long IndirectBufferBytes => indirect?.BufferBytes ?? 0;
         public int SubmittedInstances { get; private set; }
         public int SubmittedDraws { get; private set; }
         public int CandidateCells { get; private set; }
@@ -75,6 +77,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor03", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor03;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor02", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor02;
             return Array.Exists(args, arg => string.Equals(arg, "-glor", StringComparison.OrdinalIgnoreCase))
@@ -125,6 +129,8 @@ namespace Glor
             if (transforms.IsCreated)
                 transforms.Dispose();
             transforms = default;
+            indirect?.Dispose();
+            indirect = null;
             packed?.Dispose();
             packed = null;
             loadedMode = null;
@@ -168,7 +174,8 @@ namespace Glor
 
             pointCount = words[2];
             var source = words.GetSubArray(cursor, 4 * pointCount);
-            if (mode == RenderMode.Glor02 && contiguous && nextPoint == pointCount)
+            bool spatial = mode == RenderMode.Glor02 || mode == RenderMode.Glor03;
+            if (spatial && contiguous && nextPoint == pointCount)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
                 using NativeArray<int> sorted = SortSpatially(source, out Cell[] sortedCells);
@@ -178,26 +185,37 @@ namespace Glor
                 {
                     cells = sortedCells;
                     ActiveMode = RenderMode.Glor02;
+                    if (mode == RenderMode.Glor03)
+                    {
+                        indirect = IndirectVegetation.TryCreate(cells, species);
+                        if (indirect != null)
+                            ActiveMode = RenderMode.Glor03;
+                        else
+                            Debug.LogWarning("GLOR 0.3 requires DX12, compute shaders and supported opaque materials. Using GLOR 0.2.", this);
+                    }
                 }
             }
             else if (mode != RenderMode.Unity)
             {
-                if (mode == RenderMode.Glor02)
-                    Debug.LogWarning("GLOR 0.2 needs contiguous cell ranges. Using the GLOR 0.1 layout.", this);
+                if (spatial)
+                    Debug.LogWarning("The spatial GLOR layout needs contiguous cell ranges. Using the GLOR 0.1 layout.", this);
                 packed = PackedVegetation.Create(source, species);
                 if (packed != null)
                     ActiveMode = RenderMode.Glor01;
             }
 
-            regions = new Region[(cells.Length + CellsPerRegion - 1) / CellsPerRegion];
-            for (int i = 0; i < regions.Length; i++)
+            if (indirect == null)
             {
-                ref Region region = ref regions[i];
-                region.start = i * CellsPerRegion;
-                region.end = Mathf.Min(cells.Length, region.start + CellsPerRegion);
-                region.bounds = cells[region.start].bounds;
-                for (int j = region.start + 1; j < region.end; j++)
-                    region.bounds.Encapsulate(cells[j].bounds);
+                regions = new Region[(cells.Length + CellsPerRegion - 1) / CellsPerRegion];
+                for (int i = 0; i < regions.Length; i++)
+                {
+                    ref Region region = ref regions[i];
+                    region.start = i * CellsPerRegion;
+                    region.end = Mathf.Min(cells.Length, region.start + CellsPerRegion);
+                    region.bounds = cells[region.start].bounds;
+                    for (int j = region.start + 1; j < region.end; j++)
+                        region.bounds.Encapsulate(cells[j].bounds);
+                }
             }
 
             if (packed == null)
@@ -278,6 +296,12 @@ namespace Glor
             packed?.SetFieldMatrices(localToWorld, transform.worldToLocalMatrix);
             GeometryUtility.CalculateFrustumPlanes(camera.projectionMatrix * camera.worldToCameraMatrix * localToWorld, planes);
             Vector3 eye = transform.InverseTransformPoint(camera.transform.position);
+            if (indirect != null)
+            {
+                SubmittedDraws = indirect.Submit(camera, packed, planes, eye, range, density,
+                    shadowDistance, localToWorld, gameObject.layer);
+                return;
+            }
             float fieldDistance = maxDistance * range;
             foreach (Region region in regions)
             {
@@ -329,7 +353,11 @@ namespace Glor
             }
         }
 
-        private static Bounds ToWorldBounds(Bounds bounds, Matrix4x4 matrix)
+        // This readback is for parity checks only. The draw path keeps the counts on the GPU.
+        public (int instances, int draws) ReadDrawCountsForValidation(Camera camera) =>
+            indirect == null ? (SubmittedInstances, SubmittedDraws) : indirect.ReadDrawCounts(camera);
+
+        internal static Bounds ToWorldBounds(Bounds bounds, Matrix4x4 matrix)
         {
             Vector3 x = Abs(matrix.MultiplyVector(Vector3.right * bounds.extents.x));
             Vector3 y = Abs(matrix.MultiplyVector(Vector3.up * bounds.extents.y));

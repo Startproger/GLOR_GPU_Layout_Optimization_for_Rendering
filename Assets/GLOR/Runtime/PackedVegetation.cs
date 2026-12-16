@@ -18,6 +18,8 @@ namespace Glor
 
         private static readonly int InstancesId = Shader.PropertyToID("_GlorInstances");
         private static readonly int FirstInstanceId = Shader.PropertyToID("_GlorFirstInstance");
+        private static readonly int VisibleInstancesId = Shader.PropertyToID("_GlorVisibleInstances");
+        private static readonly int UseVisibleInstancesId = Shader.PropertyToID("_GlorUseVisibleInstances");
         private static readonly int FieldToWorldId = Shader.PropertyToID("_GlorFieldToWorld");
         private static readonly int WorldToFieldId = Shader.PropertyToID("_GlorWorldToField");
 
@@ -64,6 +66,7 @@ namespace Glor
             {
                 result.buffer.SetData(words.Reinterpret<Instance>(sizeof(int)));
                 result.properties.SetBuffer(InstancesId, result.buffer);
+                result.properties.SetBuffer(VisibleInstancesId, result.buffer);
                 for (int i = 0; i < species.Length; i++)
                 {
                     if (shaders[i] == null)
@@ -99,6 +102,17 @@ namespace Glor
             parameters.material = materials[species];
             parameters.matProps = properties;
             Graphics.RenderMeshPrimitives(parameters, mesh, 0, count);
+        }
+
+        internal void DrawIndirect(RenderParams parameters, Mesh mesh, int species, GraphicsBuffer commands,
+            int command, GraphicsBuffer visible, int start)
+        {
+            properties.SetInt(FirstInstanceId, start);
+            properties.SetInt(UseVisibleInstancesId, 1);
+            properties.SetBuffer(VisibleInstancesId, visible);
+            parameters.material = materials[species];
+            parameters.matProps = properties;
+            Graphics.RenderMeshIndirect(parameters, mesh, commands, 1, command);
         }
 
         public void Dispose()

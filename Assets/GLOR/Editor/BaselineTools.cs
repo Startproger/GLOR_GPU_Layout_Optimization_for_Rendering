@@ -22,6 +22,7 @@ namespace Glor.Editor
         public const string HdrpPipeline = Root + "/Pipelines/HDRP.asset";
         private const string PackedModeMenu = "Tools/GLOR/Use GLOR 0.1 for vegetation";
         private const string SpatialModeMenu = "Tools/GLOR/Use GLOR 0.2 for vegetation";
+        private const string IndirectModeMenu = "Tools/GLOR/Use GLOR 0.3 for vegetation";
         private const string PackedModeKey = "Glor.UsePackedVegetation";
         private const string ModeKey = "Glor.VegetationRenderMode";
         private static Scene requestedScene;
@@ -56,6 +57,9 @@ namespace Glor.Editor
         [MenuItem(SpatialModeMenu, false, 31)]
         private static void ToggleSpatial() => ToggleMode(VegetationField.RenderMode.Glor02);
 
+        [MenuItem(IndirectModeMenu, false, 32)]
+        private static void ToggleIndirect() => ToggleMode(VegetationField.RenderMode.Glor03);
+
         private static void ToggleMode(VegetationField.RenderMode mode) =>
             SetVegetationMode(VegetationField.Mode == mode ? VegetationField.RenderMode.Unity : mode);
 
@@ -79,6 +83,13 @@ namespace Glor.Editor
         private static bool ValidateSpatialMenu()
         {
             Menu.SetChecked(SpatialModeMenu, VegetationField.Mode == VegetationField.RenderMode.Glor02);
+            return true;
+        }
+
+        [MenuItem(IndirectModeMenu, true)]
+        private static bool ValidateIndirectMenu()
+        {
+            Menu.SetChecked(IndirectModeMenu, VegetationField.Mode == VegetationField.RenderMode.Glor03);
             return true;
         }
 
@@ -119,7 +130,9 @@ namespace Glor.Editor
             if (EditorApplication.isPlayingOrWillChangePlaymode || !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
                 return;
 
+            bool enteringHdrp = hdrp && GraphicsSettings.currentRenderPipeline is not HDRenderPipelineAsset;
             OpenBaseline(hdrp, isolatePipelineSwitch: true);
+            RefreshHdrpPreview(enteringHdrp);
             if (showGameView)
                 EditorApplication.ExecuteMenuItem("Window/General/Game");
         }
@@ -166,7 +179,11 @@ namespace Glor.Editor
             RenderPipelineAsset expected = AssetDatabase.LoadAssetAtPath<RenderPipelineAsset>(hdrp ? HdrpPipeline : UrpPipeline);
             if (expected != null && (GraphicsSettings.defaultRenderPipeline != expected ||
                                      GraphicsSettings.currentRenderPipeline != expected))
+            {
+                bool enteringHdrp = hdrp && GraphicsSettings.currentRenderPipeline is not HDRenderPipelineAsset;
                 SetPipeline(hdrp);
+                RefreshHdrpPreview(enteringHdrp);
+            }
 
             RestoreDefaultLightIfConverted(hdrp);
 
@@ -194,6 +211,13 @@ namespace Glor.Editor
 
         public static void CaptureUrp() => Capture(false);
         public static void CaptureHdrp() => Capture(true);
+
+        private static void RefreshHdrpPreview(bool enteringHdrp)
+        {
+            // In Unity 6.6 the editor preview can stay black after a live switch to HDRP.
+            if (enteringHdrp && !Application.isBatchMode)
+                EditorUtility.RequestScriptReload();
+        }
 
         public static void SetPipeline(bool hdrp)
         {
@@ -299,7 +323,8 @@ namespace Glor.Editor
                 CameraRoute.SetPose(camera.transform, 0);
                 for (int i = 0; i < 3; i++)
                     camera.Render();
-                if (fields.Sum(field => field.SubmittedInstances) <= 0)
+                var counts = fields.Select(field => field.ReadDrawCountsForValidation(camera)).ToArray();
+                if (counts.Sum(count => count.instances) <= 0)
                     throw new InvalidOperationException("No visible vegetation instances were submitted.");
                 long packedBytes = fields.Sum(field => field.PackedBufferBytes);
                 if (fields.Any(field => field.ActiveMode != VegetationField.Mode))
@@ -312,7 +337,7 @@ namespace Glor.Editor
                 if (capture >= 0 && capture + 1 < args.Length)
                     File.WriteAllBytes(args[capture + 1], screenshot.EncodeToPNG());
                 Debug.Log($"GLOR_CAPTURE pipeline={(hdrp ? "HDRP" : "URP")} gpu={SystemInfo.graphicsDeviceName} " +
-                    $"instances={fields.Sum(field => field.SubmittedInstances)} draws={fields.Sum(field => field.SubmittedDraws)} " +
+                    $"instances={counts.Sum(count => count.instances)} draws={counts.Sum(count => count.draws)} " +
                     $"packedBytes={packedBytes} mode={VegetationField.Mode} candidates={fields.Sum(field => field.CandidateCells)}");
             }
             finally

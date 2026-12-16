@@ -24,6 +24,16 @@
 !/Assets/GLOR/Runtime/VegetationField.cs.meta
 !/Assets/GLOR/Runtime/PackedVegetation.cs
 !/Assets/GLOR/Runtime/PackedVegetation.cs.meta
+!/Assets/GLOR/Runtime/IndirectVegetation.cs
+!/Assets/GLOR/Runtime/IndirectVegetation.cs.meta
+!/Assets/GLOR/Resources.meta
+!/Assets/GLOR/Resources/
+/Assets/GLOR/Resources/*
+!/Assets/GLOR/Resources/GLOR.meta
+!/Assets/GLOR/Resources/GLOR/
+/Assets/GLOR/Resources/GLOR/*
+!/Assets/GLOR/Resources/GLOR/VegetationCull.compute
+!/Assets/GLOR/Resources/GLOR/VegetationCull.compute.meta
 !/Assets/GLOR/Shaders.meta
 !/Assets/GLOR/Shaders/
 /Assets/GLOR/Shaders/*

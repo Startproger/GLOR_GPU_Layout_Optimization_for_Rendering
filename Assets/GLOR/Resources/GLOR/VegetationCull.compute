@@ -1,0 +1,88 @@
+#pragma kernel ClearCounts
+#pragma kernel CullCells
+#pragma only_renderers d3d11
+
+struct GlorCell
+{
+    float3 center;
+    uint first;
+    float3 extents;
+    uint count;
+    uint species;
+};
+
+struct GlorSpecies
+{
+    float viewDistance;
+    float lodDistance;
+    uint start;
+    uint capacity;
+    uint meshFlags;
+};
+
+StructuredBuffer<GlorCell> _Cells;
+StructuredBuffer<GlorSpecies> _Species;
+RWByteAddressBuffer _Commands;
+RWStructuredBuffer<uint> _Visible;
+float4 _Frustum[6];
+float3 _Eye;
+float _Range;
+float _Density;
+float _ShadowDistanceSquared;
+uint _CellCount;
+uint _CommandCount;
+
+uint InstanceCountAddress(uint command)
+{
+    // D3D12 draw indexed arguments are five DWORDs. Instance count is the second DWORD.
+    return command * 20u + 4u;
+}
+
+[numthreads(64, 1, 1)]
+void ClearCounts(uint command : SV_DispatchThreadID)
+{
+    if (command < _CommandCount)
+        _Commands.Store(InstanceCountAddress(command), 0u);
+}
+
+[numthreads(64, 1, 1)]
+void CullCells(uint index : SV_DispatchThreadID)
+{
+    if (index >= _CellCount)
+        return;
+    GlorCell cell = _Cells[index];
+    if (cell.count == 0u)
+        return;
+    GlorSpecies species = _Species[cell.species];
+    precise float limit = species.viewDistance * _Range;
+    precise float3 delta = max(0.0, abs(_Eye - cell.center) - cell.extents);
+    precise float distanceSquared = dot(delta, delta);
+    precise float limitSquared = limit * limit;
+    if (limit <= 0.0 || distanceSquared > limitSquared)
+        return;
+
+    [unroll]
+    for (uint plane = 0u; plane < 6u; plane++)
+    {
+        float4 p = _Frustum[plane];
+        if (dot(p.xyz, cell.center) + dot(abs(p.xyz), cell.extents) + p.w < 0.0)
+            return;
+    }
+
+    bool far = (species.meshFlags & 2u) != 0u && distanceSquared >= species.lodDistance * species.lodDistance;
+    if (!far && (species.meshFlags & 1u) == 0u)
+        return;
+    bool shadow = distanceSquared <= _ShadowDistanceSquared && species.viewDistance <= 100.0;
+    uint slot = (far ? 2u : 0u) + (shadow ? 1u : 0u);
+    precise float fraction = limit > 100.0 ? 1.0 : lerp(1.0, 0.32, saturate(1.6 * distanceSquared / limitSquared));
+    precise float amount = (cell.count * _Density) * fraction;
+    uint count = (uint)ceil(amount);
+    if (count == 0u)
+        return;
+
+    uint destination;
+    _Commands.InterlockedAdd(InstanceCountAddress(cell.species * 4u + slot), count, destination);
+    destination += species.start + slot * species.capacity;
+    for (uint i = 0u; i < count; i++)
+        _Visible[destination + i] = cell.first + i;
+}
