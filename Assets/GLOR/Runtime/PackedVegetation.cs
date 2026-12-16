@@ -105,10 +105,10 @@ namespace Glor
         }
 
         internal void DrawIndirect(RenderParams parameters, Mesh mesh, int species, GraphicsBuffer commands,
-            int command, GraphicsBuffer visible, int start)
+            int command, GraphicsBuffer visible, int start, bool compact)
         {
-            properties.SetInt(FirstInstanceId, start);
-            properties.SetInt(UseVisibleInstancesId, 1);
+            properties.SetInt(FirstInstanceId, compact ? command : start);
+            properties.SetInt(UseVisibleInstancesId, compact ? 2 : 1);
             properties.SetBuffer(VisibleInstancesId, visible);
             parameters.material = materials[species];
             parameters.matProps = properties;

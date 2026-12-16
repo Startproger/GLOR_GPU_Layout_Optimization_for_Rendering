@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031 }
 
         [Serializable]
         public struct Species
@@ -69,6 +69,7 @@ namespace Glor
         public int PointCount => pointCount;
         public long PackedBufferBytes => packed == null ? 0 : (long)pointCount * PackedVegetation.Stride;
         public long IndirectBufferBytes => indirect?.BufferBytes ?? 0;
+        public long IndirectIndexBytes => indirect?.IndexBytes ?? 0;
         public int SubmittedInstances { get; private set; }
         public int SubmittedDraws { get; private set; }
         public int CandidateCells { get; private set; }
@@ -77,6 +78,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor031", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor031;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor03", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor03;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor02", StringComparison.OrdinalIgnoreCase)))
@@ -174,7 +177,8 @@ namespace Glor
 
             pointCount = words[2];
             var source = words.GetSubArray(cursor, 4 * pointCount);
-            bool spatial = mode == RenderMode.Glor02 || mode == RenderMode.Glor03;
+            bool useIndirect = mode == RenderMode.Glor03 || mode == RenderMode.Glor031;
+            bool spatial = mode == RenderMode.Glor02 || useIndirect;
             if (spatial && contiguous && nextPoint == pointCount)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -185,11 +189,11 @@ namespace Glor
                 {
                     cells = sortedCells;
                     ActiveMode = RenderMode.Glor02;
-                    if (mode == RenderMode.Glor03)
+                    if (useIndirect)
                     {
-                        indirect = IndirectVegetation.TryCreate(cells, species);
+                        indirect = IndirectVegetation.TryCreate(cells, species, mode == RenderMode.Glor031);
                         if (indirect != null)
-                            ActiveMode = RenderMode.Glor03;
+                            ActiveMode = mode;
                         else
                             Debug.LogWarning("GLOR 0.3 requires DX12, compute shaders and supported opaque materials. Using GLOR 0.2.", this);
                     }

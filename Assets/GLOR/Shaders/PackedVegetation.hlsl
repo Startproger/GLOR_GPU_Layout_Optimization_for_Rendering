@@ -21,6 +21,8 @@ static float4x4 glorWorldToObject;
 void GlorSetup()
 {
     uint index = _GlorFirstInstance + unity_InstanceID;
+    if (_GlorUseVisibleInstances == 2)
+        index = _GlorVisibleInstances[_GlorFirstInstance] + unity_InstanceID;
     if (_GlorUseVisibleInstances != 0)
         index = _GlorVisibleInstances[index];
     GlorInstance instance = _GlorInstances[index];
