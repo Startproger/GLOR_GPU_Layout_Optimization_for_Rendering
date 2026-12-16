@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04 }
 
         [Serializable]
         public struct Species
@@ -78,6 +78,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor04", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor04;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor031", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor031;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor03", StringComparison.OrdinalIgnoreCase)))
@@ -177,7 +179,7 @@ namespace Glor
 
             pointCount = words[2];
             var source = words.GetSubArray(cursor, 4 * pointCount);
-            bool useIndirect = mode == RenderMode.Glor03 || mode == RenderMode.Glor031;
+            bool useIndirect = mode == RenderMode.Glor03 || mode == RenderMode.Glor031 || mode == RenderMode.Glor04;
             bool spatial = mode == RenderMode.Glor02 || useIndirect;
             if (spatial && contiguous && nextPoint == pointCount)
             {
@@ -191,7 +193,7 @@ namespace Glor
                     ActiveMode = RenderMode.Glor02;
                     if (useIndirect)
                     {
-                        indirect = IndirectVegetation.TryCreate(cells, species, mode == RenderMode.Glor031);
+                        indirect = IndirectVegetation.TryCreate(cells, species, mode);
                         if (indirect != null)
                             ActiveMode = mode;
                         else
@@ -360,6 +362,9 @@ namespace Glor
         // This readback is for parity checks only. The draw path keeps the counts on the GPU.
         public (int instances, int draws) ReadDrawCountsForValidation(Camera camera) =>
             indirect == null ? (SubmittedInstances, SubmittedDraws) : indirect.ReadDrawCounts(camera);
+
+        public (int gpuCells, int rebuilds, double rebuildMs) GetCandidateStats(Camera camera) =>
+            indirect == null ? default : indirect.GetCandidateStats(camera);
 
         internal static Bounds ToWorldBounds(Bounds bounds, Matrix4x4 matrix)
         {

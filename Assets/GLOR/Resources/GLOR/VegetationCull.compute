@@ -1,8 +1,10 @@
 #pragma kernel ClearCounts
 #pragma kernel CullCells
 #pragma kernel CountCells
+#pragma kernel CountCandidateCells
 #pragma kernel BuildOffsets
 #pragma kernel WriteVisible
+#pragma kernel WriteCandidateVisible
 #pragma only_renderers d3d11
 
 struct GlorCell
@@ -25,6 +27,7 @@ struct GlorSpecies
 
 StructuredBuffer<GlorCell> _Cells;
 StructuredBuffer<GlorSpecies> _Species;
+StructuredBuffer<uint> _CandidateCells;
 RWByteAddressBuffer _Commands;
 RWStructuredBuffer<uint> _Visible;
 RWStructuredBuffer<uint3> _Reservations;
@@ -34,6 +37,7 @@ float _Range;
 float _Density;
 float _ShadowDistanceSquared;
 uint _CellCount;
+uint _CandidateCount;
 uint _CommandCount;
 
 uint InstanceCountAddress(uint command)
@@ -98,19 +102,30 @@ void CullCells(uint index : SV_DispatchThreadID)
         _Visible[destination + i] = cell.first + i;
 }
 
-[numthreads(64, 1, 1)]
-void CountCells(uint index : SV_DispatchThreadID)
+void CountCell(uint workIndex, uint cellIndex)
 {
-    if (index >= _CellCount)
-        return;
-    GlorCell cell = _Cells[index];
+    GlorCell cell = _Cells[cellIndex];
     uint slot;
     uint count = VisibleCount(cell, _Species[cell.species], slot);
     uint command = cell.species * 4u + slot;
     uint offset = 0u;
     if (count != 0u)
         _Commands.InterlockedAdd(InstanceCountAddress(command), count, offset);
-    _Reservations[index] = uint3(command, offset, count);
+    _Reservations[workIndex] = uint3(command, offset, count);
+}
+
+[numthreads(64, 1, 1)]
+void CountCells(uint index : SV_DispatchThreadID)
+{
+    if (index < _CellCount)
+        CountCell(index, index);
+}
+
+[numthreads(64, 1, 1)]
+void CountCandidateCells(uint index : SV_DispatchThreadID)
+{
+    if (index < _CandidateCount)
+        CountCell(index, _CandidateCells[index]);
 }
 
 [numthreads(1, 1, 1)]
@@ -125,17 +140,28 @@ void BuildOffsets(uint unused : SV_DispatchThreadID)
     }
 }
 
-[numthreads(64, 1, 1)]
-void WriteVisible(uint index : SV_DispatchThreadID)
+void WriteCell(uint workIndex, uint cellIndex)
 {
-    if (index >= _CellCount)
-        return;
-    uint3 reservation = _Reservations[index];
+    uint3 reservation = _Reservations[workIndex];
     if (reservation.z == 0u)
         return;
 
     uint destination = _Visible[reservation.x] + reservation.y;
-    uint first = _Cells[index].first;
+    uint first = _Cells[cellIndex].first;
     for (uint i = 0u; i < reservation.z; i++)
         _Visible[destination + i] = first + i;
+}
+
+[numthreads(64, 1, 1)]
+void WriteVisible(uint index : SV_DispatchThreadID)
+{
+    if (index < _CellCount)
+        WriteCell(index, index);
+}
+
+[numthreads(64, 1, 1)]
+void WriteCandidateVisible(uint index : SV_DispatchThreadID)
+{
+    if (index < _CandidateCount)
+        WriteCell(index, _CandidateCells[index]);
 }
