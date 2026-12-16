@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using UnityEditor;
+using UnityEditor.Callbacks;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -11,6 +12,7 @@ using UnityEngine.Rendering.HighDefinition;
 
 namespace Glor.Editor
 {
+    [InitializeOnLoad]
     public static class BaselineTools
     {
         public const string Root = "Assets/GLOR";
@@ -18,6 +20,29 @@ namespace Glor.Editor
         public const string HdrpScene = Root + "/Scenes/TimeGhost-HDRP.unity";
         public const string UrpPipeline = Root + "/Pipelines/URP.asset";
         public const string HdrpPipeline = Root + "/Pipelines/HDRP.asset";
+        private const string PackedModeMenu = "Tools/GLOR/Use GLOR 0.1 for vegetation";
+        private const string SpatialModeMenu = "Tools/GLOR/Use GLOR 0.2 for vegetation";
+        private const string PackedModeKey = "Glor.UsePackedVegetation";
+        private const string ModeKey = "Glor.VegetationRenderMode";
+        private static Scene requestedScene;
+
+        static BaselineTools()
+        {
+            if (!Application.isBatchMode)
+            {
+                var previous = SessionState.GetBool(PackedModeKey, false)
+                    ? VegetationField.RenderMode.Glor01 : VegetationField.RenderMode.Unity;
+                VegetationField.Mode = (VegetationField.RenderMode)SessionState.GetInt(ModeKey, (int)previous);
+            }
+            EditorSceneManager.sceneOpened += (scene, mode) =>
+            {
+                if (IsBaseline(scene))
+                    requestedScene = scene;
+                ScheduleSceneSetup();
+            };
+            EditorSceneManager.activeSceneChangedInEditMode += (previous, current) => ScheduleSceneSetup();
+            ScheduleSceneSetup();
+        }
 
         [MenuItem("Tools/GLOR/Open Time Ghost (URP)")]
         public static void OpenUrp() => OpenFromMenu(false);
@@ -25,14 +50,141 @@ namespace Glor.Editor
         [MenuItem("Tools/GLOR/Open Time Ghost (HDRP)")]
         public static void OpenHdrp() => OpenFromMenu(true);
 
-        private static void OpenFromMenu(bool hdrp)
+        [MenuItem(PackedModeMenu, false, 30)]
+        private static void TogglePacked() => ToggleMode(VegetationField.RenderMode.Glor01);
+
+        [MenuItem(SpatialModeMenu, false, 31)]
+        private static void ToggleSpatial() => ToggleMode(VegetationField.RenderMode.Glor02);
+
+        private static void ToggleMode(VegetationField.RenderMode mode) =>
+            SetVegetationMode(VegetationField.Mode == mode ? VegetationField.RenderMode.Unity : mode);
+
+        internal static void SetVegetationMode(VegetationField.RenderMode mode)
         {
-            if (EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+            VegetationField.Mode = mode;
+            SessionState.SetInt(ModeKey, (int)mode);
+            SceneView.RepaintAll();
+            EditorApplication.QueuePlayerLoopUpdate();
+            UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
+        }
+
+        [MenuItem(PackedModeMenu, true)]
+        private static bool ValidatePackedMenu()
+        {
+            Menu.SetChecked(PackedModeMenu, VegetationField.Mode == VegetationField.RenderMode.Glor01);
+            return true;
+        }
+
+        [MenuItem(SpatialModeMenu, true)]
+        private static bool ValidateSpatialMenu()
+        {
+            Menu.SetChecked(SpatialModeMenu, VegetationField.Mode == VegetationField.RenderMode.Glor02);
+            return true;
+        }
+
+        [OnOpenAsset(0)]
+        private static bool OpenTimeGhostAsset(EntityId instanceId, int line)
+        {
+            string path = AssetDatabase.GetAssetPath(instanceId);
+            if (EditorApplication.isPlayingOrWillChangePlaymode || (path != UrpScene && path != HdrpScene))
+                return false;
+
+            OpenFromMenu(path == HdrpScene);
+            return true;
+        }
+
+        internal static void OpenFromSceneView(bool hdrp)
+        {
+            bool? active = ActiveTimeGhostPipeline;
+            if (active == hdrp)
+                return;
+            OpenFromMenu(hdrp, showGameView: false);
+        }
+
+        internal static bool? ActiveTimeGhostPipeline
+        {
+            get
             {
-                Scene scene = OpenBaseline(hdrp);
-                EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(scene.path, true) };
+                string path = SceneManager.GetActiveScene().path;
+                if (path == UrpScene && GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset)
+                    return false;
+                if (path == HdrpScene && GraphicsSettings.currentRenderPipeline is HDRenderPipelineAsset)
+                    return true;
+                return null;
             }
         }
+
+        private static void OpenFromMenu(bool hdrp, bool showGameView = true)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode || !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+                return;
+
+            OpenBaseline(hdrp, isolatePipelineSwitch: true);
+            if (showGameView)
+                EditorApplication.ExecuteMenuItem("Window/General/Game");
+        }
+
+        private static void ScheduleSceneSetup()
+        {
+            if (Application.isBatchMode)
+                return;
+            EditorApplication.delayCall -= SetupActiveScene;
+            EditorApplication.delayCall += SetupActiveScene;
+        }
+
+        private static void SetupActiveScene()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+                return;
+            Scene[] loaded = Enumerable.Range(0, SceneManager.sceneCount).Select(SceneManager.GetSceneAt)
+                .Where(scene => scene.isLoaded && IsBaseline(scene)).ToArray();
+            Scene scene = requestedScene.IsValid() && requestedScene.isLoaded
+                ? requestedScene : loaded.Length > 1 ? loaded[loaded.Length - 1] : SceneManager.GetActiveScene();
+            requestedScene = default;
+            if (!IsBaseline(scene))
+                return;
+
+            foreach (Scene other in loaded)
+            {
+                if (other == scene)
+                    continue;
+                if (other.isDirty)
+                {
+                    const string recovery = Root + "/Recovery";
+                    Directory.CreateDirectory(recovery);
+                    string backup = $"{recovery}/{other.name}-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}.unity";
+                    if (!EditorSceneManager.SaveScene(other, backup, saveAsCopy: true))
+                        return;
+                }
+                if (!EditorSceneManager.CloseScene(other, removeScene: true))
+                    return;
+            }
+            if (SceneManager.GetActiveScene() != scene)
+                SceneManager.SetActiveScene(scene);
+
+            bool hdrp = scene.path == HdrpScene;
+            RenderPipelineAsset expected = AssetDatabase.LoadAssetAtPath<RenderPipelineAsset>(hdrp ? HdrpPipeline : UrpPipeline);
+            if (expected != null && (GraphicsSettings.defaultRenderPipeline != expected ||
+                                     GraphicsSettings.currentRenderPipeline != expected))
+                SetPipeline(hdrp);
+
+            RestoreDefaultLightIfConverted(hdrp);
+
+            EditorBuildSettingsScene[] buildScenes = EditorBuildSettings.scenes;
+            if (buildScenes.Length != 1 || buildScenes[0].path != scene.path || !buildScenes[0].enabled)
+                EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(scene.path, true) };
+
+            Camera camera = Camera.main;
+            if (camera != null && camera.gameObject.scene == scene && SceneView.lastActiveSceneView != null)
+            {
+                SceneView view = SceneView.lastActiveSceneView;
+                view.sceneLighting = true;
+                view.AlignViewToObject(camera.transform);
+            }
+            SceneView.RepaintAll();
+        }
+
+        private static bool IsBaseline(Scene scene) => scene.path == UrpScene || scene.path == HdrpScene;
 
         public static void ValidateBoth()
         {
@@ -59,10 +211,26 @@ namespace Glor.Editor
             AssetDatabase.SaveAssets();
         }
 
-        private static Scene OpenBaseline(bool hdrp)
+        private static Scene OpenBaseline(bool hdrp, bool isolatePipelineSwitch = false)
         {
+            // HDRP can initialize light data on whatever scene is loaded when it starts rendering.
+            string path = hdrp ? HdrpScene : UrpScene;
+            if (isolatePipelineSwitch && SceneManager.GetActiveScene().path != path)
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             SetPipeline(hdrp);
-            return EditorSceneManager.OpenScene(hdrp ? HdrpScene : UrpScene);
+            return EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+        }
+
+        private static void RestoreDefaultLightIfConverted(bool hdrp)
+        {
+            Light sun = RenderSettings.sun;
+            if (sun == null || sun.type != LightType.Directional || sun.name != "Afternoon" ||
+                !Mathf.Approximately(sun.intensity, 100000f))
+                return;
+
+            Undo.RecordObject(sun, "Restore GLOR test sunlight");
+            sun.intensity = hdrp ? 1.88f * Mathf.PI : 1.88f;
+            sun.useColorTemperature = false;
         }
 
         private static void Validate(Scene scene, bool hdrp)
@@ -130,13 +298,12 @@ namespace Glor.Editor
                 camera.targetTexture = target;
                 CameraRoute.SetPose(camera.transform, 0);
                 for (int i = 0; i < 3; i++)
-                {
-                    foreach (VegetationField field in fields)
-                        field.Submit(camera);
                     camera.Render();
-                }
                 if (fields.Sum(field => field.SubmittedInstances) <= 0)
                     throw new InvalidOperationException("No visible vegetation instances were submitted.");
+                long packedBytes = fields.Sum(field => field.PackedBufferBytes);
+                if (fields.Any(field => field.ActiveMode != VegetationField.Mode))
+                    throw new InvalidOperationException("The requested vegetation renderer is not active.");
                 RenderTexture.active = target;
                 screenshot.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0);
                 screenshot.Apply();
@@ -145,14 +312,13 @@ namespace Glor.Editor
                 if (capture >= 0 && capture + 1 < args.Length)
                     File.WriteAllBytes(args[capture + 1], screenshot.EncodeToPNG());
                 Debug.Log($"GLOR_CAPTURE pipeline={(hdrp ? "HDRP" : "URP")} gpu={SystemInfo.graphicsDeviceName} " +
-                    $"instances={fields.Sum(field => field.SubmittedInstances)} draws={fields.Sum(field => field.SubmittedDraws)}");
+                    $"instances={fields.Sum(field => field.SubmittedInstances)} draws={fields.Sum(field => field.SubmittedDraws)} " +
+                    $"packedBytes={packedBytes} mode={VegetationField.Mode} candidates={fields.Sum(field => field.CandidateCells)}");
             }
             finally
             {
                 camera.targetTexture = null;
                 RenderTexture.active = previous;
-                foreach (VegetationField field in fields)
-                    field.Release();
                 UnityEngine.Object.DestroyImmediate(screenshot);
                 UnityEngine.Object.DestroyImmediate(target);
             }

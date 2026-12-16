@@ -1,15 +1,21 @@
 using System;
+using System.Collections.Generic;
 using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace Glor
 {
+#if UNITY_EDITOR
+    [ExecuteAlways]
+#endif
     public sealed class VegetationField : MonoBehaviour
     {
         public const int FormatMagic = 0x524F4C47;
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
+
+        public enum RenderMode { Unity, Glor01, Glor02 }
 
         [Serializable]
         public struct Species
@@ -46,15 +52,38 @@ namespace Glor
         private Cell[] cells;
         private Region[] regions;
         private NativeArray<Matrix4x4> transforms;
+        private PackedVegetation packed;
+        private RenderMode? loadedMode;
+        private int pointCount;
         private float maxDistance;
 
         public TextAsset Data => data;
-        public int PointCount => transforms.IsCreated ? transforms.Length : 0;
+        public static RenderMode Mode { get; set; } = CommandLineMode();
+        public static bool UsePackedRendering
+        {
+            get => Mode != RenderMode.Unity;
+            set => Mode = !value ? RenderMode.Unity : UsePackedRendering ? Mode : RenderMode.Glor01;
+        }
+        public RenderMode ActiveMode { get; private set; }
+        public int PointCount => pointCount;
+        public long PackedBufferBytes => packed == null ? 0 : (long)pointCount * PackedVegetation.Stride;
         public int SubmittedInstances { get; private set; }
         public int SubmittedDraws { get; private set; }
+        public int CandidateCells { get; private set; }
+        public double SpatialSortMilliseconds { get; private set; }
+
+        private static RenderMode CommandLineMode()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor02", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor02;
+            return Array.Exists(args, arg => string.Equals(arg, "-glor", StringComparison.OrdinalIgnoreCase))
+                ? RenderMode.Glor01 : RenderMode.Unity;
+        }
 
         public void Configure(TextAsset source, Species[] types, float shadows, float fieldDensity, float fieldRange)
         {
+            Release();
             data = source;
             species = types;
             shadowDistance = shadows;
@@ -62,25 +91,51 @@ namespace Glor
             range = fieldRange;
         }
 
-        private void LateUpdate()
+        private void OnEnable()
         {
-            Camera camera = Camera.main;
-            if (camera != null)
-                Submit(camera);
+            RenderPipelineManager.beginContextRendering += SubmitForCameras;
         }
 
-        private void OnDisable() => Release();
+        private void OnDisable()
+        {
+            RenderPipelineManager.beginContextRendering -= SubmitForCameras;
+            Release();
+        }
 
-        public void Release()
+        private void SubmitForCameras(ScriptableRenderContext context, List<Camera> cameras)
+        {
+            var scene = gameObject.scene;
+            if (!scene.isLoaded)
+                return;
+            foreach (Camera camera in cameras)
+            {
+                if (camera.cameraType == CameraType.Game && camera.CompareTag("MainCamera") &&
+                    camera.gameObject.scene == scene)
+                    Submit(camera);
+#if UNITY_EDITOR
+                else if (camera.cameraType == CameraType.SceneView &&
+                    UnityEngine.SceneManagement.SceneManager.GetActiveScene() == scene)
+                    Submit(camera);
+#endif
+            }
+        }
+
+        private void Release()
         {
             if (transforms.IsCreated)
                 transforms.Dispose();
             transforms = default;
+            packed?.Dispose();
+            packed = null;
+            loadedMode = null;
+            ActiveMode = RenderMode.Unity;
+            SpatialSortMilliseconds = 0;
+            pointCount = 0;
             cells = null;
             regions = null;
         }
 
-        private void Load()
+        private void Load(RenderMode mode)
         {
             var words = data.GetData<int>();
             if (words.Length < 3 || words[0] != FormatMagic || words[1] <= 0 || words[2] <= 0 ||
@@ -93,6 +148,8 @@ namespace Glor
 
             cells = new Cell[words[1]];
             int cursor = 3;
+            int nextPoint = 0;
+            bool contiguous = true;
             float NextFloat() => BitConverter.Int32BitsToSingle(words[cursor++]);
             Vector3 NextVector() => new Vector3(NextFloat(), NextFloat(), NextFloat());
             for (int i = 0; i < cells.Length; i++)
@@ -105,6 +162,31 @@ namespace Glor
                 if ((uint)cell.species >= (uint)species.Length || cell.first < 0 || cell.count < 0 ||
                     cell.first > words[2] - cell.count)
                     throw new InvalidOperationException("Invalid GLOR vegetation cell.");
+                contiguous &= cell.first == nextPoint;
+                nextPoint = cell.first + cell.count;
+            }
+
+            pointCount = words[2];
+            var source = words.GetSubArray(cursor, 4 * pointCount);
+            if (mode == RenderMode.Glor02 && contiguous && nextPoint == pointCount)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                using NativeArray<int> sorted = SortSpatially(source, out Cell[] sortedCells);
+                SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
+                packed = PackedVegetation.Create(sorted, species);
+                if (packed != null)
+                {
+                    cells = sortedCells;
+                    ActiveMode = RenderMode.Glor02;
+                }
+            }
+            else if (mode != RenderMode.Unity)
+            {
+                if (mode == RenderMode.Glor02)
+                    Debug.LogWarning("GLOR 0.2 needs contiguous cell ranges. Using the GLOR 0.1 layout.", this);
+                packed = PackedVegetation.Create(source, species);
+                if (packed != null)
+                    ActiveMode = RenderMode.Glor01;
             }
 
             regions = new Region[(cells.Length + CellsPerRegion - 1) / CellsPerRegion];
@@ -118,28 +200,82 @@ namespace Glor
                     region.bounds.Encapsulate(cells[j].bounds);
             }
 
-            Matrix4x4 localToWorld = transform.localToWorldMatrix;
-            transforms = new NativeArray<Matrix4x4>(words[2], Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-            for (int i = 0; i < transforms.Length; i++)
+            if (packed == null)
             {
-                Vector3 position = NextVector();
-                uint packed = unchecked((uint)words[cursor++]);
-                float size = (packed & 255) / 64f;
-                float yaw = ((packed >> 8) & 65535) * (360f / 65536f);
-                transforms[i] = localToWorld * Matrix4x4.TRS(position, Quaternion.Euler(0, yaw, 0), Vector3.one * size);
+                Matrix4x4 localToWorld = transform.localToWorldMatrix;
+                transforms = new NativeArray<Matrix4x4>(pointCount, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+                for (int i = 0; i < transforms.Length; i++)
+                {
+                    Vector3 position = NextVector();
+                    uint bits = unchecked((uint)words[cursor++]);
+                    float size = (bits & 255) / 64f;
+                    float yaw = ((bits >> 8) & 65535) * (360f / 65536f);
+                    transforms[i] = localToWorld * Matrix4x4.TRS(position, Quaternion.Euler(0, yaw, 0), Vector3.one * size);
+                }
             }
+            loadedMode = mode;
         }
 
-        public void Submit(Camera camera)
+        private NativeArray<int> SortSpatially(NativeArray<int> source, out Cell[] sortedCells)
         {
-            SubmittedInstances = SubmittedDraws = 0;
+            Vector3 min = cells[0].bounds.center;
+            Vector3 max = min;
+            foreach (Cell cell in cells)
+            {
+                min = Vector3.Min(min, cell.bounds.center);
+                max = Vector3.Max(max, cell.bounds.center);
+            }
+
+            var keys = new ulong[cells.Length];
+            var order = new int[cells.Length];
+            for (int i = 0; i < cells.Length; i++)
+            {
+                Vector3 center = cells[i].bounds.center;
+                uint x = (uint)Mathf.RoundToInt(Mathf.InverseLerp(min.x, max.x, center.x) * ushort.MaxValue);
+                uint z = (uint)Mathf.RoundToInt(Mathf.InverseLerp(min.z, max.z, center.z) * ushort.MaxValue);
+                uint morton = SpreadBits(x) | (SpreadBits(z) << 1);
+                keys[i] = ((ulong)morton << 32) | (uint)i;
+                order[i] = i;
+            }
+            Array.Sort(keys, order);
+            sortedCells = new Cell[cells.Length];
+            var sorted = new NativeArray<int>(source.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            int next = 0;
+            for (int i = 0; i < order.Length; i++)
+            {
+                Cell cell = cells[order[i]];
+                // Preserve the record order within a cell so distance-based thinning picks the same plants.
+                NativeArray<int>.Copy(source, cell.first * 4, sorted, next * 4, cell.count * 4);
+                cell.first = next;
+                sortedCells[i] = cell;
+                next += cell.count;
+            }
+            return sorted;
+        }
+
+        private static uint SpreadBits(uint value)
+        {
+            value = (value | (value << 8)) & 0x00ff00ffu;
+            value = (value | (value << 4)) & 0x0f0f0f0fu;
+            value = (value | (value << 2)) & 0x33333333u;
+            return (value | (value << 1)) & 0x55555555u;
+        }
+
+        private void Submit(Camera camera)
+        {
+            SubmittedInstances = SubmittedDraws = CandidateCells = 0;
             if (data == null || species == null || species.Length == 0 || !SystemInfo.supportsInstancing ||
                 (camera.cullingMask & (1 << gameObject.layer)) == 0)
                 return;
-            if (!transforms.IsCreated)
-                Load();
+            RenderMode mode = Mode;
+            if (loadedMode != mode)
+            {
+                Release();
+                Load(mode);
+            }
 
             Matrix4x4 localToWorld = transform.localToWorldMatrix;
+            packed?.SetFieldMatrices(localToWorld, transform.worldToLocalMatrix);
             GeometryUtility.CalculateFrustumPlanes(camera.projectionMatrix * camera.worldToCameraMatrix * localToWorld, planes);
             Vector3 eye = transform.InverseTransformPoint(camera.transform.position);
             float fieldDistance = maxDistance * range;
@@ -149,6 +285,7 @@ namespace Glor
                     !GeometryUtility.TestPlanesAABB(planes, region.bounds))
                     continue;
 
+                CandidateCells += region.end - region.start;
                 for (int i = region.start; i < region.end; i++)
                 {
                     ref Cell cell = ref cells[i];
@@ -173,11 +310,19 @@ namespace Glor
                         shadowCastingMode = distanceSquared <= shadowDistance * shadowDistance && type.viewDistance <= 100
                             ? ShadowCastingMode.On : ShadowCastingMode.Off
                     };
-                    for (int first = 0; first < count; first += InstancesPerDraw)
+                    if (packed != null)
                     {
-                        int batchSize = Mathf.Min(InstancesPerDraw, count - first);
-                        Graphics.RenderMeshInstanced(parameters, mesh, 0, transforms, batchSize, cell.first + first);
+                        packed.Draw(parameters, mesh, cell.species, cell.first, count);
                         SubmittedDraws++;
+                    }
+                    else
+                    {
+                        for (int first = 0; first < count; first += InstancesPerDraw)
+                        {
+                            int batchSize = Mathf.Min(InstancesPerDraw, count - first);
+                            Graphics.RenderMeshInstanced(parameters, mesh, 0, transforms, batchSize, cell.first + first);
+                            SubmittedDraws++;
+                        }
                     }
                     SubmittedInstances += count;
                 }

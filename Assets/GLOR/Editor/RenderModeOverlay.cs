@@ -1,0 +1,67 @@
+using UnityEditor;
+using UnityEditor.Overlays;
+using System.Collections.Generic;
+using UnityEngine.UIElements;
+using RenderMode = Glor.VegetationField.RenderMode;
+
+namespace Glor.Editor
+{
+    [Overlay(typeof(SceneView), "Glor.RenderMode", "GLOR", true)]
+    internal sealed class RenderModeOverlay : Overlay
+    {
+        public override VisualElement CreatePanelContent()
+        {
+            var panel = new VisualElement();
+            var pipelines = new VisualElement { style = { flexDirection = FlexDirection.Row } };
+            var urp = new Button(() => RequestPipeline(false))
+            {
+                text = "URP",
+                tooltip = "Open Time Ghost with Universal Render Pipeline. Edit mode only."
+            };
+            var hdrp = new Button(() => RequestPipeline(true))
+            {
+                text = "HDRP",
+                tooltip = "Open Time Ghost with High Definition Render Pipeline. Edit mode only."
+            };
+            var modes = new List<RenderMode> { RenderMode.Unity, RenderMode.Glor01, RenderMode.Glor02 };
+            var vegetation = new PopupField<RenderMode>(modes, VegetationField.Mode, ModeLabel, ModeLabel)
+            {
+                tooltip = "Select the Time Ghost vegetation renderer."
+            };
+            vegetation.RegisterValueChangedCallback(change => BaselineTools.SetVegetationMode(change.newValue));
+            pipelines.Add(urp);
+            pipelines.Add(hdrp);
+            panel.Add(pipelines);
+            panel.Add(vegetation);
+
+            void Refresh()
+            {
+                bool? active = BaselineTools.ActiveTimeGhostPipeline;
+                bool canChangePipeline = !EditorApplication.isPlayingOrWillChangePlaymode;
+                urp.text = active == false ? "✓ URP" : "URP";
+                hdrp.text = active == true ? "✓ HDRP" : "HDRP";
+                urp.SetEnabled(canChangePipeline && active != false);
+                hdrp.SetEnabled(canChangePipeline && active != true);
+                vegetation.SetEnabled(active.HasValue);
+                vegetation.SetValueWithoutNotify(VegetationField.Mode);
+            }
+
+            Refresh();
+            panel.schedule.Execute(Refresh).Every(200);
+            return panel;
+        }
+
+        private static string ModeLabel(RenderMode mode) => mode switch
+        {
+            RenderMode.Glor01 => "GLOR 0.1",
+            RenderMode.Glor02 => "GLOR 0.2",
+            _ => "Unity"
+        };
+
+        private static void RequestPipeline(bool hdrp)
+        {
+            // Scene and pipeline changes can rebuild the view that owns the clicked button.
+            EditorApplication.delayCall += () => BaselineTools.OpenFromSceneView(hdrp);
+        }
+    }
+}
