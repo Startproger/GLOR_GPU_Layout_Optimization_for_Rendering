@@ -13,11 +13,16 @@ namespace Glor
         private float padding = MinimumPadding;
         private float lastRange;
         private double lastBuild;
+        private double lastRebuildMs;
+        private Vector3 previousEye;
+        private float movingAverage;
+        private bool hasPreviousEye;
 
         internal GraphicsBuffer Buffer { get; }
         internal int Count { get; private set; }
         internal int Rebuilds { get; private set; }
         internal double RebuildMilliseconds { get; private set; }
+        internal int CheckedCells { get; set; }
 
         internal VegetationCandidates(int cellCount)
         {
@@ -25,22 +30,47 @@ namespace Glor
             Buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, cellCount, sizeof(uint));
         }
 
-        internal void Update(Vector3 eye, float range, VegetationField.Cell[] cells, float[] viewDistances)
+        internal bool ShouldUseCandidates(Vector3 eye, float range, int cellCount)
+        {
+            float step = hasPreviousEye ? Vector3.Distance(previousEye, eye) : 0f;
+            hasPreviousEye = true;
+            previousEye = eye;
+            movingAverage += 0.1f * (step - movingAverage);
+            if (IsValid(eye, range))
+                return Count < cellCount;
+
+            // Start from the measured Time Ghost scale. The CPU sample adapts after each rebuild.
+            const double gpuMsPerSkippedCell = 0.011 / 42755;
+            double rebuildMs = Rebuilds == 0 ? 0.93 * cellCount / 42755 : lastRebuildMs;
+            int skipped = Rebuilds == 0 ? cellCount : Math.Max(cellCount / 8, cellCount - Count);
+            float predictedPadding = GetPadding(eye, range, Time.realtimeSinceStartupAsDouble);
+            double framesBeforeRebuild = predictedPadding / Math.Max(step, movingAverage);
+            return framesBeforeRebuild * skipped * gpuMsPerSkippedCell >= rebuildMs;
+        }
+
+        private bool IsValid(Vector3 eye, float range) =>
+            Rebuilds > 0 && range == lastRange && (eye - anchor).sqrMagnitude <= padding * padding;
+
+        private float GetPadding(Vector3 eye, float range, double now)
         {
             float movedSquared = (eye - anchor).sqrMagnitude;
-            if (Rebuilds > 0 && range == lastRange && movedSquared <= padding * padding)
-                return;
-
-            var timer = Stopwatch.StartNew();
-            double now = Time.realtimeSinceStartupAsDouble;
             double elapsed = now - lastBuild;
             if (Rebuilds > 0 && range == lastRange && elapsed >= 0.25 && movedSquared <= 4f * padding * padding)
             {
                 float unitsPerSecond = Mathf.Sqrt(movedSquared) / (float)elapsed;
-                padding = Mathf.Clamp(unitsPerSecond * 0.5f, MinimumPadding, MaximumPadding);
+                return Mathf.Clamp(unitsPerSecond * 0.5f, MinimumPadding, MaximumPadding);
             }
-            else
-                padding = MinimumPadding;
+            return MinimumPadding;
+        }
+
+        internal void Update(Vector3 eye, float range, VegetationField.Cell[] cells, float[] viewDistances)
+        {
+            if (IsValid(eye, range))
+                return;
+
+            var timer = Stopwatch.StartNew();
+            double now = Time.realtimeSinceStartupAsDouble;
+            padding = GetPadding(eye, range, now);
 
             int count = 0;
             for (int i = 0; i < cells.Length; i++)
@@ -64,7 +94,8 @@ namespace Glor
             lastBuild = now;
             lastRange = range;
             Rebuilds++;
-            RebuildMilliseconds += timer.Elapsed.TotalMilliseconds;
+            lastRebuildMs = timer.Elapsed.TotalMilliseconds;
+            RebuildMilliseconds += lastRebuildMs;
         }
 
         public void Dispose() => Buffer.Dispose();

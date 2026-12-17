@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05 }
 
         [Serializable]
         public struct Species
@@ -78,6 +78,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor05", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor05;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor04", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor04;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor031", StringComparison.OrdinalIgnoreCase)))
@@ -179,7 +181,7 @@ namespace Glor
 
             pointCount = words[2];
             var source = words.GetSubArray(cursor, 4 * pointCount);
-            bool useIndirect = mode == RenderMode.Glor03 || mode == RenderMode.Glor031 || mode == RenderMode.Glor04;
+            bool useIndirect = mode >= RenderMode.Glor03;
             bool spatial = mode == RenderMode.Glor02 || useIndirect;
             if (spatial && contiguous && nextPoint == pointCount)
             {
