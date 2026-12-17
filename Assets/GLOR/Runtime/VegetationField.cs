@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06 }
 
         [Serializable]
         public struct Species
@@ -78,6 +78,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor06", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor06;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor05", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor05;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor04", StringComparison.OrdinalIgnoreCase)))
@@ -195,7 +197,7 @@ namespace Glor
                     ActiveMode = RenderMode.Glor02;
                     if (useIndirect)
                     {
-                        indirect = IndirectVegetation.TryCreate(cells, species, mode);
+                        indirect = IndirectVegetation.TryCreate(cells, species, mode, range);
                         if (indirect != null)
                             ActiveMode = mode;
                         else

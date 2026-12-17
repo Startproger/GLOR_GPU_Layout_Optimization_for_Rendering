@@ -88,6 +88,8 @@ namespace Glor
         private readonly Bounds fieldBounds;
         private readonly int capacity;
         private readonly int cellCount;
+        private readonly int boundedCapacity;
+        private readonly float boundedRange;
         private readonly GraphicsBuffer cellBuffer;
         private readonly GraphicsBuffer speciesBuffer;
         private readonly Args[] commands;
@@ -110,10 +112,10 @@ namespace Glor
         private static readonly int CandidateCellsId = Shader.PropertyToID("_CandidateCells");
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode)
+            VegetationField.RenderMode mode, float range)
         {
             compact = mode != VegetationField.RenderMode.Glor03;
-            bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04;
+            bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || mode == VegetationField.RenderMode.Glor06;
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
             if (alwaysUseCandidates || chooseCulling)
             {
@@ -171,6 +173,9 @@ namespace Glor
                 }
             }
 
+            boundedRange = range;
+            boundedCapacity = mode == VegetationField.RenderMode.Glor06
+                ? VisibilityCapacity.Calculate(cells, viewDistances, range, IndexCapacity) : IndexCapacity;
             try
             {
                 shader = Object.Instantiate(source);
@@ -198,7 +203,7 @@ namespace Glor
         }
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode)
+            VegetationField.RenderMode mode, float range)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -211,14 +216,23 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;
         private int IndexHeaderCount => compact ? commands.Length : 0;
         private int ReservationCount => compact ? cellCount : 0;
         private int CandidateCapacity => candidateCells == null ? 0 : cellCount;
-        internal long IndexBytes => cameras.Count * (long)IndexCapacity * sizeof(uint);
+        internal long IndexBytes
+        {
+            get
+            {
+                long count = 0;
+                foreach (var buffers in cameras.Values)
+                    count += buffers.Visible.count - IndexHeaderCount;
+                return count * sizeof(uint);
+            }
+        }
         internal long BufferBytes => (long)cellBuffer.count * cellBuffer.stride +
             (long)speciesBuffer.count * speciesBuffer.stride + IndexBytes +
             cameras.Count * (((long)IndexHeaderCount + CandidateCapacity) * sizeof(uint) + (long)ReservationCount * 3 * sizeof(uint) +
@@ -243,6 +257,7 @@ namespace Glor
         internal int Submit(Camera camera, PackedVegetation packed, Plane[] planes, Vector3 eye,
             float range, float density, float shadowDistance, Matrix4x4 localToWorld, int layer)
         {
+            int required = checked((range > 0f && range <= boundedRange ? boundedCapacity : IndexCapacity) + IndexHeaderCount);
             if (!cameras.TryGetValue(camera, out CameraBuffers buffers))
             {
                 foreach (Camera other in cameras.Keys)
@@ -254,8 +269,15 @@ namespace Glor
                     cameras.Remove(closed);
                 }
                 closedCameras.Clear();
-                buffers = new CameraBuffers(commands, checked(IndexCapacity + IndexHeaderCount), ReservationCount, CandidateCapacity);
+                buffers = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity);
                 cameras.Add(camera, buffers);
+            }
+            else if (buffers.Visible.count < required)
+            {
+                var larger = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity);
+                cameras[camera] = larger;
+                buffers.Dispose();
+                buffers = larger;
             }
 
             for (int i = 0; i < planes.Length; i++)
