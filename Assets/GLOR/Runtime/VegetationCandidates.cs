@@ -63,7 +63,7 @@ namespace Glor
             return MinimumPadding;
         }
 
-        internal void Update(Vector3 eye, float range, VegetationField.Cell[] cells, float[] viewDistances)
+        internal void Update(Vector3 eye, float range, VegetationField.Cell[] cells, float[] viewDistances, bool useManagedBoundsDistance)
         {
             if (IsValid(eye, range))
                 return;
@@ -83,7 +83,9 @@ namespace Glor
                 // Distance from an AABB can drop by at most the camera's displacement.
                 // The GPU still applies the exact distance, frustum, LOD and shadow tests.
                 float expanded = limit + padding + 0.01f;
-                if (cell.bounds.SqrDistance(eye) <= expanded * expanded)
+                float squaredDistance = useManagedBoundsDistance
+                    ? SquaredDistance(cell.bounds, eye) : cell.bounds.SqrDistance(eye);
+                if (squaredDistance <= expanded * expanded)
                     indices[count++] = (uint)i;
             }
 
@@ -96,6 +98,17 @@ namespace Glor
             Rebuilds++;
             lastRebuildMs = timer.Elapsed.TotalMilliseconds;
             RebuildMilliseconds += lastRebuildMs;
+        }
+
+        // Keep the per-cell distance calculation in managed code during a rebuild.
+        private static float SquaredDistance(Bounds bounds, Vector3 point)
+        {
+            Vector3 offset = point - bounds.center;
+            Vector3 extents = bounds.extents;
+            float x = Mathf.Max(Mathf.Abs(offset.x) - extents.x, 0f);
+            float y = Mathf.Max(Mathf.Abs(offset.y) - extents.y, 0f);
+            float z = Mathf.Max(Mathf.Abs(offset.z) - extents.z, 0f);
+            return x * x + y * y + z * z;
         }
 
         public void Dispose() => Buffer.Dispose();

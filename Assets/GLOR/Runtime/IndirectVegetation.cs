@@ -82,6 +82,7 @@ namespace Glor
         private readonly int cullCandidates;
         private readonly int writeCandidates;
         private readonly bool chooseCulling;
+        private readonly bool useManagedBoundsDistance;
         private readonly bool compact;
         private readonly VegetationField.Cell[] candidateCells;
         private readonly float[] viewDistances;
@@ -115,8 +116,10 @@ namespace Glor
             VegetationField.RenderMode mode, float range)
         {
             compact = mode != VegetationField.RenderMode.Glor03;
-            bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || mode == VegetationField.RenderMode.Glor06;
+            bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 ||
+                mode == VegetationField.RenderMode.Glor06 || mode == VegetationField.RenderMode.Glor061;
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
+            useManagedBoundsDistance = mode == VegetationField.RenderMode.Glor061;
             if (alwaysUseCandidates || chooseCulling)
             {
                 candidateCells = cells;
@@ -174,7 +177,7 @@ namespace Glor
             }
 
             boundedRange = range;
-            boundedCapacity = mode == VegetationField.RenderMode.Glor06
+            boundedCapacity = mode == VegetationField.RenderMode.Glor06 || mode == VegetationField.RenderMode.Glor061
                 ? VisibilityCapacity.Calculate(cells, viewDistances, range, IndexCapacity) : IndexCapacity;
             try
             {
@@ -300,7 +303,7 @@ namespace Glor
             var candidates = buffers.Candidates;
             if (candidates != null && (!chooseCulling || candidates.ShouldUseCandidates(eye, range, cellCount)))
             {
-                candidates.Update(eye, range, candidateCells, viewDistances);
+                candidates.Update(eye, range, candidateCells, viewDistances, useManagedBoundsDistance);
                 workCount = candidates.Count;
                 countKernel = cullCandidates;
                 writeKernel = writeCandidates;
