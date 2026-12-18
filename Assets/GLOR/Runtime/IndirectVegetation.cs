@@ -85,6 +85,7 @@ namespace Glor
         private readonly bool useManagedBoundsDistance;
         private readonly bool compact;
         private readonly VegetationField.Cell[] candidateCells;
+        private readonly VegetationCandidates.Block[] candidateBlocks;
         private readonly float[] viewDistances;
         private readonly Bounds fieldBounds;
         private readonly int capacity;
@@ -116,8 +117,9 @@ namespace Glor
             VegetationField.RenderMode mode, float range)
         {
             compact = mode != VegetationField.RenderMode.Glor03;
-            bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 ||
-                mode == VegetationField.RenderMode.Glor06 || mode == VegetationField.RenderMode.Glor061;
+            bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
+                VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062;
+            bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || useBoundedCapacity;
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
             useManagedBoundsDistance = mode == VegetationField.RenderMode.Glor061;
             if (alwaysUseCandidates || chooseCulling)
@@ -176,8 +178,11 @@ namespace Glor
                 }
             }
 
+            if (mode == VegetationField.RenderMode.Glor062)
+                candidateBlocks = VegetationCandidates.BuildBlocks(candidateCells, viewDistances);
+
             boundedRange = range;
-            boundedCapacity = mode == VegetationField.RenderMode.Glor06 || mode == VegetationField.RenderMode.Glor061
+            boundedCapacity = useBoundedCapacity
                 ? VisibilityCapacity.Calculate(cells, viewDistances, range, IndexCapacity) : IndexCapacity;
             try
             {
@@ -303,7 +308,7 @@ namespace Glor
             var candidates = buffers.Candidates;
             if (candidates != null && (!chooseCulling || candidates.ShouldUseCandidates(eye, range, cellCount)))
             {
-                candidates.Update(eye, range, candidateCells, viewDistances, useManagedBoundsDistance);
+                candidates.Update(eye, range, candidateCells, viewDistances, useManagedBoundsDistance, candidateBlocks);
                 workCount = candidates.Count;
                 countKernel = cullCandidates;
                 writeKernel = writeCandidates;
