@@ -13,6 +13,8 @@ namespace Glor
         private const int SlotsPerSpecies = 4;
         private const int ThreadsPerGroup = 64;
         private const double ShrinkDelaySeconds = 3;
+        private const double CandidateShrinkDelaySeconds = 2;
+        private const float MaximumHeldRangeDifference = 0.5f;
         private static readonly float[] CapacityRanges = { 0.5f, 1f, 1.5f, 2f, 2.5f, 3f };
 
         [StructLayout(LayoutKind.Sequential)]
@@ -43,6 +45,8 @@ namespace Glor
             internal readonly VegetationCandidates Candidates;
             private int pendingShrink;
             private double shrinkSince;
+            private float heldCandidateRange;
+            private double belowHeldRangeSince = double.PositiveInfinity;
 
             internal CameraBuffers(Args[] commands, int indexCount, int reservationCount,
                 int candidateCapacity, int cachedBlockCount, VegetationCandidateJobs.Geometry jobGeometry)
@@ -65,6 +69,34 @@ namespace Glor
                     Commands.Dispose();
                     throw;
                 }
+            }
+
+            internal float SelectCandidateRange(float requestedRange, float targetRange)
+            {
+                if (!(requestedRange > 0f && requestedRange <= CapacityRanges[CapacityRanges.Length - 1]))
+                {
+                    heldCandidateRange = 0f;
+                    belowHeldRangeSince = double.PositiveInfinity;
+                    return targetRange;
+                }
+
+                // Grow immediately. Allow at most one extra tier while the range settles.
+                if (targetRange >= heldCandidateRange || heldCandidateRange - targetRange > MaximumHeldRangeDifference)
+                {
+                    heldCandidateRange = targetRange;
+                    belowHeldRangeSince = double.PositiveInfinity;
+                    return heldCandidateRange;
+                }
+
+                double now = Time.realtimeSinceStartupAsDouble;
+                if (double.IsPositiveInfinity(belowHeldRangeSince))
+                    belowHeldRangeSince = now;
+                else if (now - belowHeldRangeSince >= CandidateShrinkDelaySeconds)
+                {
+                    heldCandidateRange = targetRange;
+                    belowHeldRangeSince = double.PositiveInfinity;
+                }
+                return heldCandidateRange;
             }
 
             internal void UpdateVisibleCapacity(int required)
@@ -130,6 +162,7 @@ namespace Glor
         private readonly int boundedCapacity;
         private readonly float boundedRange;
         private readonly int[] adaptiveCapacities;
+        private readonly bool useCandidateHysteresis;
         private readonly GraphicsBuffer cellBuffer;
         private readonly GraphicsBuffer speciesBuffer;
         private readonly Args[] commands;
@@ -158,8 +191,9 @@ namespace Glor
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
                 VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062 or
                 VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor064 or
-                VegetationField.RenderMode.Glor065;
-            bool useAdaptiveCapacity = mode == VegetationField.RenderMode.Glor065;
+                VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066;
+            bool useAdaptiveCapacity = mode is VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066;
+            useCandidateHysteresis = mode == VegetationField.RenderMode.Glor066;
             bool useJobs = mode == VegetationField.RenderMode.Glor064;
             bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || (useBoundedCapacity && !useJobs);
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
@@ -221,9 +255,9 @@ namespace Glor
             }
 
             if (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063 or
-                VegetationField.RenderMode.Glor065)
+                VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066)
                 candidateBlocks = VegetationCandidates.BuildBlocks(candidateCells, viewDistances);
-            if (mode is VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor065)
+            if (mode is VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066)
                 cachedBlockCount = candidateBlocks.Length;
 
             boundedRange = range;
@@ -394,8 +428,12 @@ namespace Glor
             if (useCandidates)
             {
                 if (candidateJobGeometry == null)
+                {
+                    if (useCandidateHysteresis)
+                        candidateRange = buffers.SelectCandidateRange(range, candidateRange);
                     // This list may cover a larger radius. The shader receives the actual range.
                     candidates.Update(eye, candidateRange, candidateCells, viewDistances, useManagedBoundsDistance, candidateBlocks);
+                }
                 workCount = candidates.Count;
                 countKernel = cullCandidates;
                 writeKernel = writeCandidates;
