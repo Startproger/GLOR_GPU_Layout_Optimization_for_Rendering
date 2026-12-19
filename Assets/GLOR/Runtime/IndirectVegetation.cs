@@ -12,6 +12,8 @@ namespace Glor
     {
         private const int SlotsPerSpecies = 4;
         private const int ThreadsPerGroup = 64;
+        private const double ShrinkDelaySeconds = 3;
+        private static readonly float[] CapacityRanges = { 0.5f, 1f, 1.5f, 2f, 2.5f, 3f };
 
         [StructLayout(LayoutKind.Sequential)]
         private struct GpuCell
@@ -36,9 +38,11 @@ namespace Glor
         private sealed class CameraBuffers : IDisposable
         {
             internal readonly GraphicsBuffer Commands;
-            internal readonly GraphicsBuffer Visible;
+            internal GraphicsBuffer Visible { get; private set; }
             internal readonly GraphicsBuffer Reservations;
             internal readonly VegetationCandidates Candidates;
+            private int pendingShrink;
+            private double shrinkSince;
 
             internal CameraBuffers(Args[] commands, int indexCount, int reservationCount,
                 int candidateCapacity, int cachedBlockCount, VegetationCandidateJobs.Geometry jobGeometry)
@@ -61,6 +65,36 @@ namespace Glor
                     Commands.Dispose();
                     throw;
                 }
+            }
+
+            internal void UpdateVisibleCapacity(int required)
+            {
+                int current = Visible.count;
+                if (required <= current)
+                {
+                    if (4L * required > 3L * current)
+                    {
+                        pendingShrink = 0;
+                        return;
+                    }
+
+                    double now = Time.realtimeSinceStartupAsDouble;
+                    if (pendingShrink != required)
+                    {
+                        pendingShrink = required;
+                        shrinkSince = now;
+                        return;
+                    }
+                    if (now - shrinkSince < ShrinkDelaySeconds)
+                        return;
+                }
+
+                // The compute passes regenerate offsets and indices before the next draw.
+                var replacement = new GraphicsBuffer(GraphicsBuffer.Target.Structured, required, sizeof(uint));
+                var previous = Visible;
+                Visible = replacement;
+                pendingShrink = 0;
+                previous.Dispose();
             }
 
             public void Dispose()
@@ -95,6 +129,7 @@ namespace Glor
         private readonly int cellCount;
         private readonly int boundedCapacity;
         private readonly float boundedRange;
+        private readonly int[] adaptiveCapacities;
         private readonly GraphicsBuffer cellBuffer;
         private readonly GraphicsBuffer speciesBuffer;
         private readonly Args[] commands;
@@ -122,7 +157,9 @@ namespace Glor
             compact = mode != VegetationField.RenderMode.Glor03;
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
                 VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062 or
-                VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor064;
+                VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor064 or
+                VegetationField.RenderMode.Glor065;
+            bool useAdaptiveCapacity = mode == VegetationField.RenderMode.Glor065;
             bool useJobs = mode == VegetationField.RenderMode.Glor064;
             bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || (useBoundedCapacity && !useJobs);
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
@@ -183,14 +220,26 @@ namespace Glor
                 }
             }
 
-            if (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063)
+            if (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063 or
+                VegetationField.RenderMode.Glor065)
                 candidateBlocks = VegetationCandidates.BuildBlocks(candidateCells, viewDistances);
-            if (mode == VegetationField.RenderMode.Glor063)
+            if (mode is VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor065)
                 cachedBlockCount = candidateBlocks.Length;
 
             boundedRange = range;
-            boundedCapacity = useBoundedCapacity
+            boundedCapacity = useBoundedCapacity && !useAdaptiveCapacity
                 ? VisibilityCapacity.Calculate(cells, viewDistances, range, IndexCapacity) : IndexCapacity;
+            if (useAdaptiveCapacity)
+            {
+                adaptiveCapacities = new int[CapacityRanges.Length];
+                int previous = 1;
+                for (int i = 0; i < CapacityRanges.Length; i++)
+                {
+                    int bound = VisibilityCapacity.Calculate(cells, viewDistances, CapacityRanges[i], IndexCapacity);
+                    previous = Math.Min(IndexCapacity, Math.Max(previous, bound));
+                    adaptiveCapacities[i] = previous;
+                }
+            }
             try
             {
                 if (useJobs)
@@ -272,10 +321,29 @@ namespace Glor
             shader.SetInt(CommandCountId, commands.Length);
         }
 
+        private int RequiredIndexCapacity(float range, out float candidateRange)
+        {
+            candidateRange = range;
+            if (!(range > 0f))
+                return IndexCapacity;
+            if (adaptiveCapacities == null)
+                return range <= boundedRange ? boundedCapacity : IndexCapacity;
+
+            for (int i = 0; i < CapacityRanges.Length; i++)
+            {
+                if (range <= CapacityRanges[i])
+                {
+                    candidateRange = CapacityRanges[i];
+                    return adaptiveCapacities[i];
+                }
+            }
+            return IndexCapacity;
+        }
+
         internal int Submit(Camera camera, PackedVegetation packed, Plane[] planes, Vector3 eye,
             float range, float density, float shadowDistance, Matrix4x4 localToWorld, int layer)
         {
-            int required = checked((range > 0f && range <= boundedRange ? boundedCapacity : IndexCapacity) + IndexHeaderCount);
+            int required = checked(RequiredIndexCapacity(range, out float candidateRange) + IndexHeaderCount);
             if (!cameras.TryGetValue(camera, out CameraBuffers buffers))
             {
                 foreach (Camera other in cameras.Keys)
@@ -289,6 +357,10 @@ namespace Glor
                 closedCameras.Clear();
                 buffers = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount, candidateJobGeometry);
                 cameras.Add(camera, buffers);
+            }
+            else if (adaptiveCapacities != null)
+            {
+                buffers.UpdateVisibleCapacity(required);
             }
             else if (buffers.Visible.count < required)
             {
@@ -322,7 +394,8 @@ namespace Glor
             if (useCandidates)
             {
                 if (candidateJobGeometry == null)
-                    candidates.Update(eye, range, candidateCells, viewDistances, useManagedBoundsDistance, candidateBlocks);
+                    // This list may cover a larger radius. The shader receives the actual range.
+                    candidates.Update(eye, candidateRange, candidateCells, viewDistances, useManagedBoundsDistance, candidateBlocks);
                 workCount = candidates.Count;
                 countKernel = cullCandidates;
                 writeKernel = writeCandidates;

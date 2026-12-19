@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065 }
 
         [Serializable]
         public struct Species
@@ -78,6 +78,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor065", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor065;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor064", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor064;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor063", StringComparison.OrdinalIgnoreCase)))
