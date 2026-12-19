@@ -40,7 +40,8 @@ namespace Glor
             internal readonly GraphicsBuffer Reservations;
             internal readonly VegetationCandidates Candidates;
 
-            internal CameraBuffers(Args[] commands, int indexCount, int reservationCount, int candidateCapacity)
+            internal CameraBuffers(Args[] commands, int indexCount, int reservationCount,
+                int candidateCapacity, int cachedBlockCount)
             {
                 Commands = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments | GraphicsBuffer.Target.Raw,
                     commands.Length, Args.size);
@@ -51,7 +52,7 @@ namespace Glor
                     if (reservationCount > 0)
                         Reservations = new GraphicsBuffer(GraphicsBuffer.Target.Structured, reservationCount, 3 * sizeof(uint));
                     if (candidateCapacity > 0)
-                        Candidates = new VegetationCandidates(candidateCapacity);
+                        Candidates = new VegetationCandidates(candidateCapacity, cachedBlockCount);
                 }
                 catch
                 {
@@ -86,6 +87,7 @@ namespace Glor
         private readonly bool compact;
         private readonly VegetationField.Cell[] candidateCells;
         private readonly VegetationCandidates.Block[] candidateBlocks;
+        private readonly int cachedBlockCount;
         private readonly float[] viewDistances;
         private readonly Bounds fieldBounds;
         private readonly int capacity;
@@ -118,7 +120,7 @@ namespace Glor
         {
             compact = mode != VegetationField.RenderMode.Glor03;
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
-                VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062;
+                VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063;
             bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || useBoundedCapacity;
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
             useManagedBoundsDistance = mode == VegetationField.RenderMode.Glor061;
@@ -178,8 +180,10 @@ namespace Glor
                 }
             }
 
-            if (mode == VegetationField.RenderMode.Glor062)
+            if (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063)
                 candidateBlocks = VegetationCandidates.BuildBlocks(candidateCells, viewDistances);
+            if (mode == VegetationField.RenderMode.Glor063)
+                cachedBlockCount = candidateBlocks.Length;
 
             boundedRange = range;
             boundedCapacity = useBoundedCapacity
@@ -277,12 +281,12 @@ namespace Glor
                     cameras.Remove(closed);
                 }
                 closedCameras.Clear();
-                buffers = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity);
+                buffers = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount);
                 cameras.Add(camera, buffers);
             }
             else if (buffers.Visible.count < required)
             {
-                var larger = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity);
+                var larger = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount);
                 cameras[camera] = larger;
                 buffers.Dispose();
                 buffers = larger;

@@ -9,6 +9,7 @@ namespace Glor
         private const float MinimumPadding = 6f;
         private const float MaximumPadding = 24f;
         private const float BoundsTolerance = 0.01f;
+        private const float BlockReusePadding = 12f;
         private const int CellsPerBlock = 64;
 
         internal readonly struct Block
@@ -27,7 +28,17 @@ namespace Glor
             }
         }
 
+        private struct CachedBlock
+        {
+            internal Vector3 Anchor;
+            internal float Range;
+            internal float Padding;
+            internal int Count;
+        }
+
         private readonly uint[] indices;
+        private readonly uint[] cachedIndices;
+        private readonly CachedBlock[] cachedBlocks;
         private Vector3 anchor;
         private float padding = MinimumPadding;
         private float lastRange;
@@ -43,9 +54,14 @@ namespace Glor
         internal double RebuildMilliseconds { get; private set; }
         internal int CheckedCells { get; set; }
 
-        internal VegetationCandidates(int cellCount)
+        internal VegetationCandidates(int cellCount, int cachedBlockCount)
         {
             indices = new uint[cellCount];
+            if (cachedBlockCount > 0)
+            {
+                cachedBlocks = new CachedBlock[cachedBlockCount];
+                cachedIndices = new uint[cellCount];
+            }
             Buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, cellCount, sizeof(uint));
         }
 
@@ -124,17 +140,21 @@ namespace Glor
             int count = 0;
             if (blocks != null && range > 0f)
             {
-                foreach (ref readonly var block in blocks.AsSpan())
+                for (int i = 0; i < blocks.Length; i++)
                 {
+                    ref readonly var block = ref blocks[i];
                     float expanded = block.ViewDistance * range + padding + BoundsTolerance;
                     if (block.Bounds.SqrDistance(eye) > expanded * expanded)
                         continue;
-                    count = AppendCells(eye, range, cells, viewDistances, false, block.Start, block.End, count);
+                    count = cachedBlocks == null
+                        ? AppendCells(eye, range, cells, viewDistances, false, block.Start, block.End, padding, indices, count)
+                        : AppendCachedBlock(i, block, eye, range, cells, viewDistances, count);
                 }
             }
             else
             {
-                count = AppendCells(eye, range, cells, viewDistances, useManagedBoundsDistance, 0, cells.Length, count);
+                count = AppendCells(eye, range, cells, viewDistances, useManagedBoundsDistance, 0, cells.Length,
+                    padding, indices, count);
             }
 
             if (count > 0)
@@ -148,8 +168,33 @@ namespace Glor
             RebuildMilliseconds += lastRebuildMs;
         }
 
-        private int AppendCells(Vector3 eye, float range, VegetationField.Cell[] cells, float[] viewDistances,
-            bool useManagedBoundsDistance, int start, int end, int count)
+        private int AppendCachedBlock(int blockIndex, in Block block, Vector3 eye, float range,
+            VegetationField.Cell[] cells, float[] viewDistances, int count)
+        {
+            ref var cached = ref cachedBlocks[blockIndex];
+            // The old list covers the new one if the remaining padding covers the anchor displacement.
+            float remainingPadding = cached.Padding - padding;
+            if (cached.Range != range || remainingPadding < 0f ||
+                (eye - cached.Anchor).sqrMagnitude > remainingPadding * remainingPadding)
+            {
+                float cachePadding = padding + BlockReusePadding;
+                int end = AppendCells(eye, range, cells, viewDistances, false, block.Start, block.End,
+                    cachePadding, cachedIndices, block.Start);
+                cached = new CachedBlock
+                {
+                    Anchor = eye,
+                    Range = range,
+                    Padding = cachePadding,
+                    Count = end - block.Start
+                };
+            }
+
+            Array.Copy(cachedIndices, block.Start, indices, count, cached.Count);
+            return count + cached.Count;
+        }
+
+        private static int AppendCells(Vector3 eye, float range, VegetationField.Cell[] cells, float[] viewDistances,
+            bool useManagedBoundsDistance, int start, int end, float candidatePadding, uint[] destination, int count)
         {
             for (int i = start; i < end; i++)
             {
@@ -160,11 +205,11 @@ namespace Glor
 
                 // Distance from an AABB can drop by at most the camera's displacement.
                 // The GPU still applies the exact distance, frustum, LOD and shadow tests.
-                float expanded = limit + padding + BoundsTolerance;
+                float expanded = limit + candidatePadding + BoundsTolerance;
                 float squaredDistance = useManagedBoundsDistance
                     ? SquaredDistance(cell.bounds, eye) : cell.bounds.SqrDistance(eye);
                 if (squaredDistance <= expanded * expanded)
-                    indices[count++] = (uint)i;
+                    destination[count++] = (uint)i;
             }
 
             return count;
