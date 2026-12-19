@@ -8,8 +8,8 @@ namespace Glor
     {
         private const float MinimumPadding = 6f;
         private const float MaximumPadding = 24f;
-        private const float BoundsTolerance = 0.01f;
-        private const float BlockReusePadding = 12f;
+        internal const float BoundsTolerance = 0.01f;
+        internal const float BlockReusePadding = 12f;
         private const int CellsPerBlock = 64;
 
         internal readonly struct Block
@@ -39,6 +39,7 @@ namespace Glor
         private readonly uint[] indices;
         private readonly uint[] cachedIndices;
         private readonly CachedBlock[] cachedBlocks;
+        private readonly VegetationCandidateJobs jobs;
         private Vector3 anchor;
         private float padding = MinimumPadding;
         private float lastRange;
@@ -54,15 +55,28 @@ namespace Glor
         internal double RebuildMilliseconds { get; private set; }
         internal int CheckedCells { get; set; }
 
-        internal VegetationCandidates(int cellCount, int cachedBlockCount)
+        internal VegetationCandidates(int cellCount, int cachedBlockCount, VegetationCandidateJobs.Geometry jobGeometry)
         {
-            indices = new uint[cellCount];
-            if (cachedBlockCount > 0)
-            {
-                cachedBlocks = new CachedBlock[cachedBlockCount];
-                cachedIndices = new uint[cellCount];
-            }
             Buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, cellCount, sizeof(uint));
+            try
+            {
+                if (jobGeometry != null)
+                {
+                    jobs = jobGeometry.CreateCameraCache();
+                    return;
+                }
+                indices = new uint[cellCount];
+                if (cachedBlockCount > 0)
+                {
+                    cachedBlocks = new CachedBlock[cachedBlockCount];
+                    cachedIndices = new uint[cellCount];
+                }
+            }
+            catch
+            {
+                Buffer.Dispose();
+                throw;
+            }
         }
 
         internal bool ShouldUseCandidates(Vector3 eye, float range, int cellCount)
@@ -168,6 +182,38 @@ namespace Glor
             RebuildMilliseconds += lastRebuildMs;
         }
 
+        internal bool UpdateFromJobs(Vector3 eye, float range)
+        {
+            if (!(range > 0f))
+                return false;
+
+            bool valid = IsValid(eye, range);
+            if (!valid)
+            {
+                bool resultCoversEye = jobs.Covers(eye, range);
+                long started = Stopwatch.GetTimestamp();
+                if (jobs.TryComplete() && resultCoversEye)
+                {
+                    Count = jobs.Upload(Buffer);
+                    anchor = jobs.Eye;
+                    padding = jobs.Padding;
+                    lastRange = range;
+                    lastBuild = Time.realtimeSinceStartupAsDouble;
+                    Rebuilds++;
+                    lastRebuildMs = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+                    RebuildMilliseconds += lastRebuildMs;
+                    valid = true;
+                }
+            }
+
+            // Start the next list before movement exhausts the currently uploaded padding.
+            if (!jobs.IsPending && (!valid || (eye - anchor).sqrMagnitude >= padding * padding * 0.25f))
+                jobs.Schedule(eye, range, GetPadding(eye, range, Time.realtimeSinceStartupAsDouble));
+
+            // The caller can cull all GPU cells while a candidate list is unavailable.
+            return valid;
+        }
+
         private int AppendCachedBlock(int blockIndex, in Block block, Vector3 eye, float range,
             VegetationField.Cell[] cells, float[] viewDistances, int count)
         {
@@ -226,6 +272,10 @@ namespace Glor
             return x * x + y * y + z * z;
         }
 
-        public void Dispose() => Buffer.Dispose();
+        public void Dispose()
+        {
+            jobs?.Dispose();
+            Buffer.Dispose();
+        }
     }
 }

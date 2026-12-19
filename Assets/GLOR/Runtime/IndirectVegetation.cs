@@ -41,7 +41,7 @@ namespace Glor
             internal readonly VegetationCandidates Candidates;
 
             internal CameraBuffers(Args[] commands, int indexCount, int reservationCount,
-                int candidateCapacity, int cachedBlockCount)
+                int candidateCapacity, int cachedBlockCount, VegetationCandidateJobs.Geometry jobGeometry)
             {
                 Commands = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments | GraphicsBuffer.Target.Raw,
                     commands.Length, Args.size);
@@ -52,7 +52,7 @@ namespace Glor
                     if (reservationCount > 0)
                         Reservations = new GraphicsBuffer(GraphicsBuffer.Target.Structured, reservationCount, 3 * sizeof(uint));
                     if (candidateCapacity > 0)
-                        Candidates = new VegetationCandidates(candidateCapacity, cachedBlockCount);
+                        Candidates = new VegetationCandidates(candidateCapacity, cachedBlockCount, jobGeometry);
                 }
                 catch
                 {
@@ -87,6 +87,7 @@ namespace Glor
         private readonly bool compact;
         private readonly VegetationField.Cell[] candidateCells;
         private readonly VegetationCandidates.Block[] candidateBlocks;
+        private readonly VegetationCandidateJobs.Geometry candidateJobGeometry;
         private readonly int cachedBlockCount;
         private readonly float[] viewDistances;
         private readonly Bounds fieldBounds;
@@ -120,11 +121,13 @@ namespace Glor
         {
             compact = mode != VegetationField.RenderMode.Glor03;
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
-                VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063;
-            bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || useBoundedCapacity;
+                VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062 or
+                VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor064;
+            bool useJobs = mode == VegetationField.RenderMode.Glor064;
+            bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || (useBoundedCapacity && !useJobs);
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
             useManagedBoundsDistance = mode == VegetationField.RenderMode.Glor061;
-            if (alwaysUseCandidates || chooseCulling)
+            if (alwaysUseCandidates || chooseCulling || useJobs)
             {
                 candidateCells = cells;
                 viewDistances = new float[species.Length];
@@ -190,6 +193,9 @@ namespace Glor
                 ? VisibilityCapacity.Calculate(cells, viewDistances, range, IndexCapacity) : IndexCapacity;
             try
             {
+                if (useJobs)
+                    candidateJobGeometry = new VegetationCandidateJobs.Geometry(cells, viewDistances,
+                        VegetationCandidates.BuildBlocks(cells, viewDistances));
                 shader = Object.Instantiate(source);
                 shader.hideFlags = HideFlags.HideAndDontSave;
                 reset = shader.FindKernel("ClearCounts");
@@ -199,8 +205,8 @@ namespace Glor
                     buildOffsets = shader.FindKernel("BuildOffsets");
                     writeVisible = shader.FindKernel(alwaysUseCandidates ? "WriteCandidateVisible" : "WriteVisible");
                 }
-                cullCandidates = chooseCulling ? shader.FindKernel("CountCandidateCells") : cull;
-                writeCandidates = chooseCulling ? shader.FindKernel("WriteCandidateVisible") : writeVisible;
+                cullCandidates = chooseCulling || useJobs ? shader.FindKernel("CountCandidateCells") : cull;
+                writeCandidates = chooseCulling || useJobs ? shader.FindKernel("WriteCandidateVisible") : writeVisible;
                 cellBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, cellCount, Marshal.SizeOf<GpuCell>());
                 cellBuffer.SetData(gpuCells);
                 speciesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, gpuSpecies.Length, Marshal.SizeOf<GpuSpecies>());
@@ -256,7 +262,7 @@ namespace Glor
             shader.SetBuffer(cull, SpeciesId, speciesBuffer);
             if (compact)
                 shader.SetBuffer(writeVisible, CellsId, cellBuffer);
-            if (chooseCulling)
+            if (cullCandidates != cull)
             {
                 shader.SetBuffer(cullCandidates, CellsId, cellBuffer);
                 shader.SetBuffer(cullCandidates, SpeciesId, speciesBuffer);
@@ -281,12 +287,12 @@ namespace Glor
                     cameras.Remove(closed);
                 }
                 closedCameras.Clear();
-                buffers = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount);
+                buffers = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount, candidateJobGeometry);
                 cameras.Add(camera, buffers);
             }
             else if (buffers.Visible.count < required)
             {
-                var larger = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount);
+                var larger = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount, candidateJobGeometry);
                 cameras[camera] = larger;
                 buffers.Dispose();
                 buffers = larger;
@@ -310,9 +316,13 @@ namespace Glor
             int countKernel = cull;
             int writeKernel = writeVisible;
             var candidates = buffers.Candidates;
-            if (candidates != null && (!chooseCulling || candidates.ShouldUseCandidates(eye, range, cellCount)))
+            bool useCandidates = candidateJobGeometry != null
+                ? candidates.UpdateFromJobs(eye, range)
+                : candidates != null && (!chooseCulling || candidates.ShouldUseCandidates(eye, range, cellCount));
+            if (useCandidates)
             {
-                candidates.Update(eye, range, candidateCells, viewDistances, useManagedBoundsDistance, candidateBlocks);
+                if (candidateJobGeometry == null)
+                    candidates.Update(eye, range, candidateCells, viewDistances, useManagedBoundsDistance, candidateBlocks);
                 workCount = candidates.Count;
                 countKernel = cullCandidates;
                 writeKernel = writeCandidates;
@@ -392,6 +402,7 @@ namespace Glor
             foreach (CameraBuffers buffers in cameras.Values)
                 buffers.Dispose();
             cameras.Clear();
+            candidateJobGeometry?.Dispose();
             cellBuffer?.Dispose();
             speciesBuffer?.Dispose();
             if (shader == null)

@@ -26,7 +26,8 @@ namespace Glor.Editor
             var modes = new List<RenderMode>
             {
                 RenderMode.Unity, RenderMode.Glor01, RenderMode.Glor02, RenderMode.Glor03, RenderMode.Glor031,
-                RenderMode.Glor04, RenderMode.Glor05, RenderMode.Glor06, RenderMode.Glor061, RenderMode.Glor062, RenderMode.Glor063
+                RenderMode.Glor04, RenderMode.Glor05, RenderMode.Glor06, RenderMode.Glor061, RenderMode.Glor062,
+                RenderMode.Glor063, RenderMode.Glor064
             };
             var vegetation = new PopupField<RenderMode>(modes, VegetationField.Mode, ModeLabel, ModeLabel)
             {
@@ -67,6 +68,7 @@ namespace Glor.Editor
             RenderMode.Glor061 => "GLOR 0.6.1 expFall",
             RenderMode.Glor062 => "GLOR 0.6.2",
             RenderMode.Glor063 => "GLOR 0.6.3",
+            RenderMode.Glor064 => "GLOR 0.6.4",
             _ => "Unity"
         };
 
