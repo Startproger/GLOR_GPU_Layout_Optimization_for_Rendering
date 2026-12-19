@@ -15,7 +15,7 @@ namespace Glor
         private const double ShrinkDelaySeconds = 3;
         private const double CandidateShrinkDelaySeconds = 2;
         private const float MaximumHeldRangeDifference = 0.5f;
-        private static readonly float[] CapacityRanges = { 0.5f, 1f, 1.5f, 2f, 2.5f, 3f };
+        private static float[] CapacityRanges => VisibilityCapacity.Ranges;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct GpuCell
@@ -185,15 +185,15 @@ namespace Glor
         private static readonly int CandidateCellsId = Shader.PropertyToID("_CandidateCells");
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode, float range)
+            VegetationField.RenderMode mode, float range, int[] preparedTable)
         {
             compact = mode != VegetationField.RenderMode.Glor03;
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
                 VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062 or
                 VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor064 or
-                VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066;
-            bool useAdaptiveCapacity = mode is VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066;
-            useCandidateHysteresis = mode == VegetationField.RenderMode.Glor066;
+                VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067;
+            bool useAdaptiveCapacity = mode is VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067;
+            useCandidateHysteresis = mode is VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067;
             bool useJobs = mode == VegetationField.RenderMode.Glor064;
             bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || (useBoundedCapacity && !useJobs);
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
@@ -227,7 +227,7 @@ namespace Glor
                 var type = species[i];
                 uint flags = (type.nearMesh != null ? 1u : 0u) | (type.farMesh != null ? 2u : 0u);
                 var info = gpuSpecies[i];
-                info.viewDistance = type.material == null ? 0f : type.viewDistance;
+                info.viewDistance = VisibilityCapacity.EffectiveDistance(type);
                 if (viewDistances != null)
                     viewDistances[i] = info.viewDistance;
                 info.lodDistance = type.lodDistance;
@@ -254,10 +254,10 @@ namespace Glor
                 }
             }
 
-            if (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063 or
-                VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066)
+            if (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063 ||
+                useAdaptiveCapacity)
                 candidateBlocks = VegetationCandidates.BuildBlocks(candidateCells, viewDistances);
-            if (mode is VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066)
+            if (mode == VegetationField.RenderMode.Glor063 || useAdaptiveCapacity)
                 cachedBlockCount = candidateBlocks.Length;
 
             boundedRange = range;
@@ -265,14 +265,7 @@ namespace Glor
                 ? VisibilityCapacity.Calculate(cells, viewDistances, range, IndexCapacity) : IndexCapacity;
             if (useAdaptiveCapacity)
             {
-                adaptiveCapacities = new int[CapacityRanges.Length];
-                int previous = 1;
-                for (int i = 0; i < CapacityRanges.Length; i++)
-                {
-                    int bound = VisibilityCapacity.Calculate(cells, viewDistances, CapacityRanges[i], IndexCapacity);
-                    previous = Math.Min(IndexCapacity, Math.Max(previous, bound));
-                    adaptiveCapacities[i] = previous;
-                }
+                adaptiveCapacities = preparedTable ?? VisibilityCapacity.CalculateTiers(cells, viewDistances, IndexCapacity);
             }
             try
             {
@@ -304,7 +297,7 @@ namespace Glor
         }
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode, float range)
+            VegetationField.RenderMode mode, float range, int[] preparedTable)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -317,7 +310,7 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;

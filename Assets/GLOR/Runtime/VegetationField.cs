@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067 }
 
         [Serializable]
         public struct Species
@@ -32,6 +32,17 @@ namespace Glor
         [SerializeField] private float shadowDistance = 14f;
         [SerializeField, Range(0.1f, 1f)] private float density = 1f;
         [SerializeField, Range(0.25f, 2f)] private float range = 1f;
+        [SerializeField, HideInInspector] private PreparedCapacity preparedCapacity;
+
+        [Serializable]
+        private sealed class PreparedCapacity
+        {
+            public TextAsset source;
+            public int revision;
+            public long fingerprint;
+            public float[] distances;
+            public int[] tiers;
+        }
 
         internal struct Cell
         {
@@ -78,6 +89,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor067", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor067;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor066", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor066;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor065", StringComparison.OrdinalIgnoreCase)))
@@ -162,42 +175,94 @@ namespace Glor
             regions = null;
         }
 
-        private void Load(RenderMode mode)
+        private static Cell[] ReadCells(NativeArray<int> words, int speciesCount, out int cursor, out bool contiguous)
         {
-            var words = data.GetData<int>();
             if (words.Length < 3 || words[0] != FormatMagic || words[1] <= 0 || words[2] <= 0 ||
                 words.Length != 3L + 9L * words[1] + 4L * words[2])
                 throw new InvalidOperationException("Invalid GLOR vegetation data.");
 
-            maxDistance = 0;
-            foreach (Species type in species)
-                maxDistance = Mathf.Max(maxDistance, type.viewDistance);
-
-            cells = new Cell[words[1]];
-            int cursor = 3;
+            var result = new Cell[words[1]];
+            int offset = 3;
             int nextPoint = 0;
-            bool contiguous = true;
-            float NextFloat() => BitConverter.Int32BitsToSingle(words[cursor++]);
+            contiguous = true;
+            float NextFloat() => BitConverter.Int32BitsToSingle(words[offset++]);
             Vector3 NextVector() => new Vector3(NextFloat(), NextFloat(), NextFloat());
-            for (int i = 0; i < cells.Length; i++)
+            for (int i = 0; i < result.Length; i++)
             {
-                ref Cell cell = ref cells[i];
-                cell.species = words[cursor++];
-                cell.first = words[cursor++];
-                cell.count = words[cursor++];
+                ref Cell cell = ref result[i];
+                cell.species = words[offset++];
+                cell.first = words[offset++];
+                cell.count = words[offset++];
                 cell.bounds = new Bounds(NextVector(), NextVector());
-                if ((uint)cell.species >= (uint)species.Length || cell.first < 0 || cell.count < 0 ||
+                if ((uint)cell.species >= (uint)speciesCount || cell.first < 0 || cell.count < 0 ||
                     cell.first > words[2] - cell.count)
                     throw new InvalidOperationException("Invalid GLOR vegetation cell.");
                 contiguous &= cell.first == nextPoint;
                 nextPoint = cell.first + cell.count;
             }
+            contiguous &= nextPoint == words[2];
+            cursor = offset;
+            return result;
+        }
+
+#if UNITY_EDITOR
+        public bool PrepareCapacityTable()
+        {
+            preparedCapacity = null;
+            if (data == null || species == null || species.Length == 0)
+                return false;
+            var words = data.GetData<int>();
+            var sourceCells = ReadCells(words, species.Length, out int headerLength, out bool contiguous);
+            if (!contiguous)
+                return false;
+            var distances = Array.ConvertAll(species, VisibilityCapacity.EffectiveDistance);
+            preparedCapacity = new PreparedCapacity
+            {
+                source = data,
+                revision = VisibilityCapacity.TableRevision,
+                fingerprint = VisibilityCapacity.FingerprintHeader(words, headerLength),
+                distances = distances,
+                tiers = VisibilityCapacity.CalculateTiers(sourceCells, distances, words[2])
+            };
+            return true;
+        }
+#endif
+
+        private int[] GetPreparedCapacity(NativeArray<int> words, int headerLength)
+        {
+            var table = preparedCapacity;
+            if (table == null || table.source != data || table.revision != VisibilityCapacity.TableRevision ||
+                table.distances == null || table.distances.Length != species.Length ||
+                table.tiers == null || table.tiers.Length != VisibilityCapacity.Ranges.Length)
+                return null;
+
+            for (int i = 0; i < species.Length; i++)
+                if (table.distances[i] != VisibilityCapacity.EffectiveDistance(species[i]))
+                    return null;
+
+            int previous = 1;
+            foreach (int tier in table.tiers)
+            {
+                if (tier < previous || tier > words[2])
+                    return null;
+                previous = tier;
+            }
+            return table.fingerprint == VisibilityCapacity.FingerprintHeader(words, headerLength) ? table.tiers : null;
+        }
+
+        private void Load(RenderMode mode)
+        {
+            var words = data.GetData<int>();
+            cells = ReadCells(words, species.Length, out int cursor, out bool contiguous);
+            maxDistance = 0;
+            foreach (Species type in species)
+                maxDistance = Mathf.Max(maxDistance, type.viewDistance);
 
             pointCount = words[2];
             var source = words.GetSubArray(cursor, 4 * pointCount);
             bool useIndirect = mode >= RenderMode.Glor03;
             bool spatial = mode == RenderMode.Glor02 || useIndirect;
-            if (spatial && contiguous && nextPoint == pointCount)
+            if (spatial && contiguous)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
                 using NativeArray<int> sorted = SortSpatially(source, out Cell[] sortedCells);
@@ -209,7 +274,8 @@ namespace Glor
                     ActiveMode = RenderMode.Glor02;
                     if (useIndirect)
                     {
-                        indirect = IndirectVegetation.TryCreate(cells, species, mode, range);
+                        int[] table = mode == RenderMode.Glor067 ? GetPreparedCapacity(words, cursor) : null;
+                        indirect = IndirectVegetation.TryCreate(cells, species, mode, range, table);
                         if (indirect != null)
                             ActiveMode = mode;
                         else
@@ -242,6 +308,8 @@ namespace Glor
 
             if (packed == null)
             {
+                float NextFloat() => BitConverter.Int32BitsToSingle(words[cursor++]);
+                Vector3 NextVector() => new Vector3(NextFloat(), NextFloat(), NextFloat());
                 Matrix4x4 localToWorld = transform.localToWorldMatrix;
                 transforms = new NativeArray<Matrix4x4>(pointCount, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
                 for (int i = 0; i < transforms.Length; i++)

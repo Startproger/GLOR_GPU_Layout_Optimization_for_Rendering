@@ -1,11 +1,42 @@
 using System;
+using Unity.Collections;
 
 namespace Glor
 {
     internal static class VisibilityCapacity
     {
+        // Bump when the tiers or capacity calculation change.
+        internal const int TableRevision = 1;
+        internal static readonly float[] Ranges = { 0.5f, 1f, 1.5f, 2f, 2.5f, 3f };
         private const double TileSize = 16;
         private const int MaxAxis = 512;
+
+        internal static int[] CalculateTiers(VegetationField.Cell[] cells, float[] distances, int total)
+        {
+            var tiers = new int[Ranges.Length];
+            int previous = 1;
+            for (int i = 0; i < tiers.Length; i++)
+            {
+                previous = Math.Min(total, Math.Max(previous, Calculate(cells, distances, Ranges[i], total)));
+                tiers[i] = previous;
+            }
+            return tiers;
+        }
+
+        internal static float EffectiveDistance(VegetationField.Species species) =>
+            species.material == null ? 0f : species.viewDistance;
+
+        internal static long FingerprintHeader(NativeArray<int> words, int headerLength)
+        {
+            // Only cell metadata and counts affect capacity. The instance records do not.
+            unchecked
+            {
+                ulong fingerprint = 14695981039346656037UL;
+                for (int i = 0; i < headerLength; i++)
+                    fingerprint = (fingerprint ^ (uint)words[i]) * 1099511628211UL;
+                return (long)fingerprint;
+            }
+        }
 
         internal static int Calculate(VegetationField.Cell[] cells, float[] distances, float range, int total)
         {
