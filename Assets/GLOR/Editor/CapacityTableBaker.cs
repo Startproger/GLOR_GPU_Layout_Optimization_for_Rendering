@@ -15,7 +15,10 @@ namespace Glor.Editor
                 return;
             foreach (var root in scene.GetRootGameObjects())
                 foreach (var field in root.GetComponentsInChildren<VegetationField>(true))
+                {
                     field.PrepareCapacityTable();
+                    field.PreparePackedInstances();
+                }
         }
 
         [MenuItem("CONTEXT/VegetationField/Prepare GLOR Capacity Table")]

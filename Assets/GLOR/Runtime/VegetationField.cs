@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071 }
 
         [Serializable]
         public struct Species
@@ -33,6 +33,19 @@ namespace Glor
         [SerializeField, Range(0.1f, 1f)] private float density = 1f;
         [SerializeField, Range(0.25f, 2f)] private float range = 1f;
         [SerializeField, HideInInspector] private PreparedCapacity preparedCapacity;
+        [SerializeField, HideInInspector] private PreparedInstances preparedInstances;
+        // Bump when Morton ordering, packing or the prepared payload changes.
+        private const int PreparedInstanceRevision = 1;
+
+        [Serializable]
+        private sealed class PreparedInstances
+        {
+            public TextAsset source;
+            public int revision;
+            public Hash128 sourceHash;
+            public int[] cellOrder;
+            public PackedVegetation.QuantizedInstance[] instances;
+        }
 
         [Serializable]
         private sealed class PreparedCapacity
@@ -89,6 +102,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor071", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor071;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor07", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor07;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor067", StringComparison.OrdinalIgnoreCase)))
@@ -228,7 +243,44 @@ namespace Glor
             };
             return true;
         }
+
+        public bool PreparePackedInstances()
+        {
+            preparedInstances = null;
+            if (data == null || species == null || species.Length == 0)
+                return false;
+            var words = data.GetData<int>();
+            var sourceCells = ReadCells(words, species.Length, out int headerLength, out bool contiguous);
+            if (!contiguous)
+                return false;
+            var order = GetSpatialOrder(sourceCells);
+            using var sorted = SortSpatially(words.GetSubArray(headerLength, 4 * words[2]), sourceCells,
+                order, true, out Cell[] sortedCells);
+            var packedData = PackedVegetation.PreparePositions(sorted, sortedCells);
+            if (packedData == null)
+                return false;
+            preparedInstances = new PreparedInstances
+            {
+                source = data,
+                revision = PreparedInstanceRevision,
+                sourceHash = Hash128.Compute(words),
+                cellOrder = order,
+                instances = packedData
+            };
+            return true;
+        }
 #endif
+
+        private PreparedInstances GetPreparedInstances(NativeArray<int> words)
+        {
+            var prepared = preparedInstances;
+            if (prepared == null || prepared.source != data || prepared.revision != PreparedInstanceRevision ||
+                prepared.instances == null || prepared.instances.Length != pointCount ||
+                prepared.cellOrder == null || prepared.cellOrder.Length != cells.Length ||
+                prepared.sourceHash != Hash128.Compute(words))
+                return null;
+            return prepared;
+        }
 
         private int[] GetPreparedCapacity(NativeArray<int> words, int headerLength)
         {
@@ -267,30 +319,36 @@ namespace Glor
             if (spatial && contiguous)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                using NativeArray<int> sorted = SortSpatially(source, out Cell[] sortedCells);
+                var prepared = mode == RenderMode.Glor071 ? GetPreparedInstances(words) : null;
+                var sourceCells = cells;
+                var order = prepared?.cellOrder ?? GetSpatialOrder(sourceCells);
+                using NativeArray<int> sorted = SortSpatially(source, sourceCells, order, prepared == null, out Cell[] sortedCells);
                 SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
-                packed = PackedVegetation.Create(sorted, species, mode == RenderMode.Glor07 ? sortedCells : null);
+                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071;
+                packed = PackedVegetation.Create(sorted, species, useQuantized ? sortedCells : null, prepared?.instances);
                 if (packed != null)
                 {
                     cells = sortedCells;
                     ActiveMode = RenderMode.Glor02;
                     if (useIndirect)
                     {
-                        bool usePreparedCapacity = mode is RenderMode.Glor067 or RenderMode.Glor07;
+                        bool usePreparedCapacity = mode == RenderMode.Glor067 || useQuantized;
                         int[] table = usePreparedCapacity ? GetPreparedCapacity(words, cursor) : null;
                         indirect = IndirectVegetation.TryCreate(cells, species, mode, range, table);
                         if (indirect != null)
                         {
                             if (packed.IsQuantized)
                                 indirect.BindInstanceCells(packed);
-                            ActiveMode = mode == RenderMode.Glor07 && !packed.IsQuantized ? RenderMode.Glor067 : mode;
+                            ActiveMode = useQuantized && !packed.IsQuantized ? RenderMode.Glor067 : mode;
                         }
                         else
                         {
                             if (packed.IsQuantized)
                             {
                                 packed.Dispose();
-                                packed = PackedVegetation.Create(sorted, species);
+                                using var fallback = prepared == null ? default :
+                                    SortSpatially(source, sourceCells, order, true, out _);
+                                packed = PackedVegetation.Create(prepared == null ? sorted : fallback, species);
                                 if (packed == null)
                                     ActiveMode = RenderMode.Unity;
                             }
@@ -340,7 +398,7 @@ namespace Glor
             loadedMode = mode;
         }
 
-        private NativeArray<int> SortSpatially(NativeArray<int> source, out Cell[] sortedCells)
+        private static int[] GetSpatialOrder(Cell[] cells)
         {
             Vector3 min = cells[0].bounds.center;
             Vector3 max = min;
@@ -362,14 +420,23 @@ namespace Glor
                 order[i] = i;
             }
             Array.Sort(keys, order);
+            return order;
+        }
+
+        private static NativeArray<int> SortSpatially(NativeArray<int> source, Cell[] cells, int[] order,
+            bool copyRecords, out Cell[] sortedCells)
+        {
             sortedCells = new Cell[cells.Length];
-            var sorted = new NativeArray<int>(source.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            var sorted = copyRecords
+                ? new NativeArray<int>(source.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory)
+                : default;
             int next = 0;
             for (int i = 0; i < order.Length; i++)
             {
                 Cell cell = cells[order[i]];
                 // Preserve the record order within a cell so distance-based thinning picks the same plants.
-                NativeArray<int>.Copy(source, cell.first * 4, sorted, next * 4, cell.count * 4);
+                if (copyRecords)
+                    NativeArray<int>.Copy(source, cell.first * 4, sorted, next * 4, cell.count * 4);
                 cell.first = next;
                 sortedCells[i] = cell;
                 next += cell.count;

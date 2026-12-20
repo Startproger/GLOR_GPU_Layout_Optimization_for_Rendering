@@ -19,8 +19,8 @@ namespace Glor
             public uint scaleAndYaw;
         }
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct QuantizedInstance
+        [Serializable, StructLayout(LayoutKind.Sequential)]
+        internal struct QuantizedInstance
         {
             public uint xy;
             public uint yzAttributes;
@@ -50,7 +50,7 @@ namespace Glor
         }
 
         internal static PackedVegetation Create(NativeArray<int> words, VegetationField.Species[] species,
-            VegetationField.Cell[] cells = null)
+            VegetationField.Cell[] cells = null, QuantizedInstance[] prepared = null)
         {
             if (SystemInfo.graphicsShaderLevel < 45)
             {
@@ -78,14 +78,19 @@ namespace Glor
                 }
             }
 
-            var instances = words.Reinterpret<Instance>(sizeof(int));
-            using var quantized = PackPositions(instances, cells);
-            var result = new PackedVegetation(instances.Length, species.Length, quantized.IsCreated ? QuantizedStride : Stride);
+            var instances = prepared == null ? words.Reinterpret<Instance>(sizeof(int)) : default;
+            using var quantized = prepared == null ? PackPositions(instances, cells) : default;
+            bool useQuantized = prepared != null || quantized.IsCreated;
+            var result = new PackedVegetation(prepared?.Length ?? instances.Length, species.Length,
+                useQuantized ? QuantizedStride : Stride);
             try
             {
-                if (quantized.IsCreated)
+                if (useQuantized)
                 {
-                    result.buffer.SetData(quantized);
+                    if (prepared != null)
+                        result.buffer.SetData(prepared);
+                    else
+                        result.buffer.SetData(quantized);
                     result.properties.SetBuffer(QuantizedInstancesId, result.buffer);
                 }
                 else
@@ -107,7 +112,7 @@ namespace Glor
                         enableInstancing = true,
                         hideFlags = HideFlags.HideAndDontSave
                     };
-                    if (quantized.IsCreated)
+                    if (useQuantized)
                         result.materials[i].EnableKeyword("GLOR_QUANTIZED_INSTANCES");
                 }
                 return result;
@@ -118,6 +123,14 @@ namespace Glor
                 throw;
             }
         }
+
+#if UNITY_EDITOR
+        internal static QuantizedInstance[] PreparePositions(NativeArray<int> words, VegetationField.Cell[] cells)
+        {
+            using var quantized = PackPositions(words.Reinterpret<Instance>(sizeof(int)), cells);
+            return quantized.IsCreated ? quantized.ToArray() : null;
+        }
+#endif
 
         private static NativeArray<QuantizedInstance> PackPositions(NativeArray<Instance> instances,
             VegetationField.Cell[] cells)

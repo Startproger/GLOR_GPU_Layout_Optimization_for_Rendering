@@ -191,9 +191,9 @@ namespace Glor
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
                 VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062 or
                 VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor064 or
-                VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07;
-            bool useAdaptiveCapacity = mode is VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07;
-            useCandidateHysteresis = mode is VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07;
+                VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071;
+            bool useAdaptiveCapacity = mode is VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071;
+            useCandidateHysteresis = mode is VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071;
             bool useJobs = mode == VegetationField.RenderMode.Glor064;
             bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || (useBoundedCapacity && !useJobs);
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
