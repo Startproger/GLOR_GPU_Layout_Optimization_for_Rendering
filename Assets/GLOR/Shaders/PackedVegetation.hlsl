@@ -3,13 +3,8 @@
 
 #if defined(UNITY_PROCEDURAL_INSTANCING_ENABLED)
 
-struct GlorInstance
-{
-    float3 position;
-    uint scaleAndYaw;
-};
+#include "InstanceLayout.hlsl"
 
-StructuredBuffer<GlorInstance> _GlorInstances;
 StructuredBuffer<uint> _GlorVisibleInstances;
 uint _GlorUseVisibleInstances;
 int _GlorFirstInstance;
@@ -25,7 +20,11 @@ void GlorSetup()
         index = _GlorVisibleInstances[_GlorFirstInstance] + unity_InstanceID;
     if (_GlorUseVisibleInstances != 0)
         index = _GlorVisibleInstances[index];
-    GlorInstance instance = _GlorInstances[index];
+    #if defined(GLOR_QUANTIZED_INSTANCES)
+        GlorInstance instance = GlorDecodeInstance(index);
+    #else
+        GlorInstance instance = _GlorInstances[index];
+    #endif
     float scale = (instance.scaleAndYaw & 255u) * (1.0 / 64.0);
     float angle = ((instance.scaleAndYaw >> 8) & 65535u) * (TWO_PI / 65536.0);
     float s, c;

@@ -15,6 +15,7 @@ namespace Glor.Editor
         private const string SpaceTransforms = "Packages/com.unity.render-pipelines.core/ShaderLibrary/SpaceTransforms.hlsl";
         private const string PackedInclude = "#include \"Assets/GLOR/Shaders/PackedVegetation.hlsl\"";
         private const string Procedural = " procedural:GlorSetup";
+        private const string QuantizedVariant = "#pragma multi_compile_local _ GLOR_QUANTIZED_INSTANCES";
 
         [InitializeOnLoadMethod]
         private static void ScheduleGeneration()
@@ -54,6 +55,8 @@ namespace Glor.Editor
             hdrpLit = ReplaceRequired(hdrpLit, "Shader \"HDRP/Lit\"", "Shader \"GLOR/Packed HDRP Lit\"");
             hdrpLit = ReplaceRequired(hdrpLit, variablesPath, Output + "GlorHdrpVariables.hlsl");
             hdrpLit = Regex.Replace(hdrpLit, @"(#pragma instancing_options [^\r\n]+)", "$1" + Procedural);
+            urpLit = AddQuantizedVariant(urpLit);
+            hdrpLit = AddQuantizedVariant(hdrpLit);
 
             bool changed = Write("GlorUrpInput.hlsl", urpInput) | Write("GlorUrpCore.hlsl", urpCore) |
                 Write("GlorHdrpVariables.hlsl", hdrpVariables) | Write("PackedUrpLit.shader", urpLit) |
@@ -63,6 +66,10 @@ namespace Glor.Editor
         }
 
         private static string Include(string path) => $"#include \"{path}\"";
+
+        private static string AddQuantizedVariant(string shader) =>
+            Regex.Replace(shader, @"(^[ \t]*#pragma instancing_options [^\r\n]*procedural:GlorSetup[^\r\n]*)",
+                "$1\n            " + QuantizedVariant, RegexOptions.Multiline);
 
         private static string ReadPackage(string package, string path)
         {

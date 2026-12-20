@@ -7,14 +7,7 @@
 #pragma kernel WriteCandidateVisible
 #pragma only_renderers d3d11
 
-struct GlorCell
-{
-    float3 center;
-    uint first;
-    float3 extents;
-    uint count;
-    uint species;
-};
+#include "../../Shaders/InstanceLayout.hlsl"
 
 struct GlorSpecies
 {

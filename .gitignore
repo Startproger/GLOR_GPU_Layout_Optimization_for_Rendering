@@ -47,3 +47,5 @@
 /Assets/GLOR/Shaders/*
 !/Assets/GLOR/Shaders/PackedVegetation.hlsl
 !/Assets/GLOR/Shaders/PackedVegetation.hlsl.meta
+!/Assets/GLOR/Shaders/InstanceLayout.hlsl
+!/Assets/GLOR/Shaders/InstanceLayout.hlsl.meta

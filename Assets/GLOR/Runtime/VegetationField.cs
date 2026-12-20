@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07 }
 
         [Serializable]
         public struct Species
@@ -78,7 +78,7 @@ namespace Glor
         }
         public RenderMode ActiveMode { get; private set; }
         public int PointCount => pointCount;
-        public long PackedBufferBytes => packed == null ? 0 : (long)pointCount * PackedVegetation.Stride;
+        public long PackedBufferBytes => packed?.BufferBytes ?? 0;
         public long IndirectBufferBytes => indirect?.BufferBytes ?? 0;
         public long IndirectIndexBytes => indirect?.IndexBytes ?? 0;
         public int SubmittedInstances { get; private set; }
@@ -89,6 +89,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor07", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor07;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor067", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor067;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor066", StringComparison.OrdinalIgnoreCase)))
@@ -267,19 +269,33 @@ namespace Glor
                 var timer = System.Diagnostics.Stopwatch.StartNew();
                 using NativeArray<int> sorted = SortSpatially(source, out Cell[] sortedCells);
                 SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
-                packed = PackedVegetation.Create(sorted, species);
+                packed = PackedVegetation.Create(sorted, species, mode == RenderMode.Glor07 ? sortedCells : null);
                 if (packed != null)
                 {
                     cells = sortedCells;
                     ActiveMode = RenderMode.Glor02;
                     if (useIndirect)
                     {
-                        int[] table = mode == RenderMode.Glor067 ? GetPreparedCapacity(words, cursor) : null;
+                        bool usePreparedCapacity = mode is RenderMode.Glor067 or RenderMode.Glor07;
+                        int[] table = usePreparedCapacity ? GetPreparedCapacity(words, cursor) : null;
                         indirect = IndirectVegetation.TryCreate(cells, species, mode, range, table);
                         if (indirect != null)
-                            ActiveMode = mode;
+                        {
+                            if (packed.IsQuantized)
+                                indirect.BindInstanceCells(packed);
+                            ActiveMode = mode == RenderMode.Glor07 && !packed.IsQuantized ? RenderMode.Glor067 : mode;
+                        }
                         else
+                        {
+                            if (packed.IsQuantized)
+                            {
+                                packed.Dispose();
+                                packed = PackedVegetation.Create(sorted, species);
+                                if (packed == null)
+                                    ActiveMode = RenderMode.Unity;
+                            }
                             Debug.LogWarning("GLOR 0.3 requires DX12, compute shaders and supported opaque materials. Using GLOR 0.2.", this);
+                        }
                     }
                 }
             }
