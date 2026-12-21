@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18 }
 
         [Serializable]
         public struct Species
@@ -102,6 +102,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor073", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor073;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor071", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor071;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor07", StringComparison.OrdinalIgnoreCase)))
@@ -319,12 +321,12 @@ namespace Glor
             if (spatial && contiguous)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                var prepared = mode == RenderMode.Glor071 ? GetPreparedInstances(words) : null;
+                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073) ? GetPreparedInstances(words) : null;
                 var sourceCells = cells;
                 var order = prepared?.cellOrder ?? GetSpatialOrder(sourceCells);
                 using NativeArray<int> sorted = SortSpatially(source, sourceCells, order, prepared == null, out Cell[] sortedCells);
                 SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
-                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071;
+                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073;
                 packed = PackedVegetation.Create(sorted, species, useQuantized ? sortedCells : null, prepared?.instances);
                 if (packed != null)
                 {

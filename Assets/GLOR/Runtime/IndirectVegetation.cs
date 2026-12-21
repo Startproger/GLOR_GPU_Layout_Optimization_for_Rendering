@@ -163,6 +163,8 @@ namespace Glor
         private readonly float boundedRange;
         private readonly int[] adaptiveCapacities;
         private readonly bool useCandidateHysteresis;
+        private readonly bool bypassCandidatesWhenCovered;
+        private readonly float minimumViewDistance;
         private readonly GraphicsBuffer cellBuffer;
         private readonly GraphicsBuffer speciesBuffer;
         private readonly Args[] commands;
@@ -191,9 +193,10 @@ namespace Glor
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
                 VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062 or
                 VegetationField.RenderMode.Glor063 or VegetationField.RenderMode.Glor064 or
-                VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071;
-            bool useAdaptiveCapacity = mode is VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071;
-            useCandidateHysteresis = mode is VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071;
+                VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071 or VegetationField.RenderMode.Glor073;
+            bool useAdaptiveCapacity = mode is VegetationField.RenderMode.Glor065 or VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071 or VegetationField.RenderMode.Glor073;
+            useCandidateHysteresis = mode is VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071 or VegetationField.RenderMode.Glor073;
+            bypassCandidatesWhenCovered = mode == VegetationField.RenderMode.Glor073;
             bool useJobs = mode == VegetationField.RenderMode.Glor064;
             bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || (useBoundedCapacity && !useJobs);
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
@@ -219,6 +222,7 @@ namespace Glor
                 else fieldBounds.Encapsulate(cell.bounds);
             }
 
+            float shortestDistance = float.PositiveInfinity;
             commands = new Args[species.Length * SlotsPerSpecies];
             meshes = new Mesh[commands.Length];
             starts = new int[commands.Length];
@@ -228,6 +232,8 @@ namespace Glor
                 uint flags = (type.nearMesh != null ? 1u : 0u) | (type.farMesh != null ? 2u : 0u);
                 var info = gpuSpecies[i];
                 info.viewDistance = VisibilityCapacity.EffectiveDistance(type);
+                if (bypassCandidatesWhenCovered && info.capacity > 0 && info.viewDistance > 0f)
+                    shortestDistance = Mathf.Min(shortestDistance, info.viewDistance);
                 if (viewDistances != null)
                     viewDistances[i] = info.viewDistance;
                 info.lodDistance = type.lodDistance;
@@ -254,6 +260,7 @@ namespace Glor
                 }
             }
 
+            minimumViewDistance = shortestDistance;
             if (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063 ||
                 useAdaptiveCapacity)
                 candidateBlocks = VegetationCandidates.BuildBlocks(candidateCells, viewDistances);
@@ -275,14 +282,14 @@ namespace Glor
                 shader = Object.Instantiate(source);
                 shader.hideFlags = HideFlags.HideAndDontSave;
                 reset = shader.FindKernel("ClearCounts");
-                cull = shader.FindKernel(alwaysUseCandidates ? "CountCandidateCells" : compact ? "CountCells" : "CullCells");
+                cull = shader.FindKernel(alwaysUseCandidates && !bypassCandidatesWhenCovered ? "CountCandidateCells" : compact ? "CountCells" : "CullCells");
                 if (compact)
                 {
                     buildOffsets = shader.FindKernel("BuildOffsets");
-                    writeVisible = shader.FindKernel(alwaysUseCandidates ? "WriteCandidateVisible" : "WriteVisible");
+                    writeVisible = shader.FindKernel(alwaysUseCandidates && !bypassCandidatesWhenCovered ? "WriteCandidateVisible" : "WriteVisible");
                 }
-                cullCandidates = chooseCulling || useJobs ? shader.FindKernel("CountCandidateCells") : cull;
-                writeCandidates = chooseCulling || useJobs ? shader.FindKernel("WriteCandidateVisible") : writeVisible;
+                cullCandidates = chooseCulling || useJobs || bypassCandidatesWhenCovered ? shader.FindKernel("CountCandidateCells") : cull;
+                writeCandidates = chooseCulling || useJobs || bypassCandidatesWhenCovered ? shader.FindKernel("WriteCandidateVisible") : writeVisible;
                 cellBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, cellCount, Marshal.SizeOf<GpuCell>());
                 cellBuffer.SetData(gpuCells);
                 speciesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, gpuSpecies.Length, Marshal.SizeOf<GpuSpecies>());
@@ -368,6 +375,20 @@ namespace Glor
             return IndexCapacity;
         }
 
+        private bool CoversEntireField(Vector3 eye, float range)
+        {
+            float reach = minimumViewDistance * range;
+            if (!(reach > 0f) || float.IsInfinity(reach))
+                return false;
+
+            // Every cell is inside the field bounds. If the farthest corner is in range,
+            // the candidate list cannot remove a cell that could contribute a draw.
+            Vector3 offset = eye - fieldBounds.center;
+            Vector3 farthest = new Vector3(Mathf.Abs(offset.x), Mathf.Abs(offset.y), Mathf.Abs(offset.z)) +
+                fieldBounds.extents;
+            return farthest.sqrMagnitude < reach * reach;
+        }
+
         internal int Submit(Camera camera, PackedVegetation packed, Plane[] planes, Vector3 eye,
             float range, float density, float shadowDistance, Matrix4x4 localToWorld, int layer)
         {
@@ -418,7 +439,8 @@ namespace Glor
             var candidates = buffers.Candidates;
             bool useCandidates = candidateJobGeometry != null
                 ? candidates.UpdateFromJobs(eye, range)
-                : candidates != null && (!chooseCulling || candidates.ShouldUseCandidates(eye, range, cellCount));
+                : candidates != null && (!bypassCandidatesWhenCovered || !CoversEntireField(eye, range)) &&
+                    (!chooseCulling || candidates.ShouldUseCandidates(eye, range, cellCount));
             if (useCandidates)
             {
                 if (candidateJobGeometry == null)
