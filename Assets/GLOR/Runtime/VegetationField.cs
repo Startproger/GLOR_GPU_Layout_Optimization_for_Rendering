@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18, Glor074 }
 
         [Serializable]
         public struct Species
@@ -102,6 +102,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor074", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor074;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor073", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor073;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor071", StringComparison.OrdinalIgnoreCase)))
@@ -321,12 +323,12 @@ namespace Glor
             if (spatial && contiguous)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073) ? GetPreparedInstances(words) : null;
+                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074) ? GetPreparedInstances(words) : null;
                 var sourceCells = cells;
                 var order = prepared?.cellOrder ?? GetSpatialOrder(sourceCells);
                 using NativeArray<int> sorted = SortSpatially(source, sourceCells, order, prepared == null, out Cell[] sortedCells);
                 SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
-                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073;
+                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074;
                 packed = PackedVegetation.Create(sorted, species, useQuantized ? sortedCells : null, prepared?.instances);
                 if (packed != null)
                 {
@@ -336,7 +338,9 @@ namespace Glor
                     {
                         bool usePreparedCapacity = mode == RenderMode.Glor067 || useQuantized;
                         int[] table = usePreparedCapacity ? GetPreparedCapacity(words, cursor) : null;
-                        indirect = IndirectVegetation.TryCreate(cells, species, mode, range, table);
+                        var indirectMode = mode == RenderMode.Glor074 ? RenderMode.Glor071 : mode;
+                        indirect = IndirectVegetation.TryCreate(cells, species, indirectMode, range, table,
+                            batchCulling: mode == RenderMode.Glor074);
                         if (indirect != null)
                         {
                             if (packed.IsQuantized)

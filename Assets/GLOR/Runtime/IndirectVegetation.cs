@@ -142,6 +142,7 @@ namespace Glor
         private readonly List<Camera> closedCameras = new List<Camera>();
         private readonly Vector4[] frustum = new Vector4[6];
         private readonly ComputeShader shader;
+        private readonly CommandBuffer cullingCommands;
         private readonly int reset;
         private readonly int cull;
         private readonly int buildOffsets;
@@ -187,7 +188,7 @@ namespace Glor
         private static readonly int CandidateCellsId = Shader.PropertyToID("_CandidateCells");
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode, float range, int[] preparedTable)
+            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling)
         {
             compact = mode != VegetationField.RenderMode.Glor03;
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
@@ -281,6 +282,8 @@ namespace Glor
                         VegetationCandidates.BuildBlocks(cells, viewDistances));
                 shader = Object.Instantiate(source);
                 shader.hideFlags = HideFlags.HideAndDontSave;
+                if (batchCulling)
+                    cullingCommands = new CommandBuffer { name = "GLOR vegetation culling" };
                 reset = shader.FindKernel("ClearCounts");
                 cull = shader.FindKernel(alwaysUseCandidates && !bypassCandidatesWhenCovered ? "CountCandidateCells" : compact ? "CountCells" : "CullCells");
                 if (compact)
@@ -304,7 +307,7 @@ namespace Glor
         }
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode, float range, int[] preparedTable)
+            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -317,7 +320,7 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;
@@ -424,15 +427,18 @@ namespace Glor
                 Vector3 n = planes[i].normal;
                 frustum[i] = new Vector4(n.x, n.y, n.z, planes[i].distance);
             }
-            shader.SetVectorArray(FrustumId, frustum);
-            shader.SetVector(EyeId, eye);
-            shader.SetFloat(RangeId, range);
-            shader.SetFloat(DensityId, Mathf.Clamp01(density));
-            shader.SetFloat(ShadowDistanceId, shadowDistance * shadowDistance);
+            if (cullingCommands == null)
+            {
+                shader.SetVectorArray(FrustumId, frustum);
+                shader.SetVector(EyeId, eye);
+                shader.SetFloat(RangeId, range);
+                shader.SetFloat(DensityId, Mathf.Clamp01(density));
+                shader.SetFloat(ShadowDistanceId, shadowDistance * shadowDistance);
 #if UNITY_EDITOR
-            // Switching pipelines can reimport the compute shader and clear its bindings.
-            BindFieldBuffers();
+                // Switching pipelines can reimport the compute shader and clear its bindings.
+                BindFieldBuffers();
 #endif
+            }
             int workCount = cellCount;
             int countKernel = cull;
             int writeKernel = writeVisible;
@@ -453,32 +459,44 @@ namespace Glor
                 workCount = candidates.Count;
                 countKernel = cullCandidates;
                 writeKernel = writeCandidates;
-                shader.SetInt(CandidateCountId, workCount);
-                shader.SetBuffer(countKernel, CandidateCellsId, candidates.Buffer);
-                shader.SetBuffer(writeKernel, CandidateCellsId, candidates.Buffer);
             }
             if (candidates != null)
                 candidates.CheckedCells = workCount;
-            shader.SetBuffer(reset, CommandsId, buffers.Commands);
-            shader.Dispatch(reset, Groups(commands.Length), 1, 1);
-            if (workCount == 0)
+            if (cullingCommands != null)
             {
-                return 0;
+                DispatchBatchedCulling(buffers, eye, range, density, shadowDistance, workCount);
+                if (workCount == 0)
+                    return 0;
             }
-            shader.SetBuffer(countKernel, CommandsId, buffers.Commands);
-            if (compact)
-                shader.SetBuffer(countKernel, ReservationsId, buffers.Reservations);
             else
-                shader.SetBuffer(countKernel, VisibleId, buffers.Visible);
-            shader.Dispatch(countKernel, Groups(workCount), 1, 1);
-            if (compact)
             {
-                shader.SetBuffer(buildOffsets, CommandsId, buffers.Commands);
-                shader.SetBuffer(buildOffsets, VisibleId, buffers.Visible);
-                shader.Dispatch(buildOffsets, 1, 1, 1);
-                shader.SetBuffer(writeKernel, ReservationsId, buffers.Reservations);
-                shader.SetBuffer(writeKernel, VisibleId, buffers.Visible);
-                shader.Dispatch(writeKernel, Groups(workCount), 1, 1);
+                if (useCandidates)
+                {
+                    shader.SetInt(CandidateCountId, workCount);
+                    shader.SetBuffer(countKernel, CandidateCellsId, candidates.Buffer);
+                    shader.SetBuffer(writeKernel, CandidateCellsId, candidates.Buffer);
+                }
+                shader.SetBuffer(reset, CommandsId, buffers.Commands);
+                shader.Dispatch(reset, Groups(commands.Length), 1, 1);
+                if (workCount == 0)
+                {
+                    return 0;
+                }
+                shader.SetBuffer(countKernel, CommandsId, buffers.Commands);
+                if (compact)
+                    shader.SetBuffer(countKernel, ReservationsId, buffers.Reservations);
+                else
+                    shader.SetBuffer(countKernel, VisibleId, buffers.Visible);
+                shader.Dispatch(countKernel, Groups(workCount), 1, 1);
+                if (compact)
+                {
+                    shader.SetBuffer(buildOffsets, CommandsId, buffers.Commands);
+                    shader.SetBuffer(buildOffsets, VisibleId, buffers.Visible);
+                    shader.Dispatch(buildOffsets, 1, 1, 1);
+                    shader.SetBuffer(writeKernel, ReservationsId, buffers.Reservations);
+                    shader.SetBuffer(writeKernel, VisibleId, buffers.Visible);
+                    shader.Dispatch(writeKernel, Groups(workCount), 1, 1);
+                }
             }
 
             Bounds bounds = VegetationField.ToWorldBounds(fieldBounds, localToWorld);
@@ -497,6 +515,43 @@ namespace Glor
                 submitted++;
             }
             return submitted;
+        }
+
+        private void DispatchBatchedCulling(CameraBuffers buffers, Vector3 eye, float range, float density,
+            float shadowDistance, int workCount)
+        {
+            // GLOR 0.7.4 uses the same compact candidate kernels as 0.7.1.
+            CommandBuffer batch = cullingCommands;
+            batch.Clear();
+            batch.SetComputeVectorArrayParam(shader, FrustumId, frustum);
+            batch.SetComputeVectorParam(shader, EyeId, eye);
+            batch.SetComputeFloatParam(shader, RangeId, range);
+            batch.SetComputeFloatParam(shader, DensityId, Mathf.Clamp01(density));
+            batch.SetComputeFloatParam(shader, ShadowDistanceId, shadowDistance * shadowDistance);
+            batch.SetComputeIntParam(shader, CommandCountId, commands.Length);
+            batch.SetComputeBufferParam(shader, reset, CommandsId, buffers.Commands);
+            batch.DispatchCompute(shader, reset, Groups(commands.Length), 1, 1);
+
+            if (workCount > 0)
+            {
+                GraphicsBuffer candidateBuffer = buffers.Candidates.Buffer;
+                batch.SetComputeIntParam(shader, CandidateCountId, workCount);
+                batch.SetComputeBufferParam(shader, cullCandidates, CellsId, cellBuffer);
+                batch.SetComputeBufferParam(shader, cullCandidates, SpeciesId, speciesBuffer);
+                batch.SetComputeBufferParam(shader, cullCandidates, CandidateCellsId, candidateBuffer);
+                batch.SetComputeBufferParam(shader, cullCandidates, CommandsId, buffers.Commands);
+                batch.SetComputeBufferParam(shader, cullCandidates, ReservationsId, buffers.Reservations);
+                batch.DispatchCompute(shader, cullCandidates, Groups(workCount), 1, 1);
+                batch.SetComputeBufferParam(shader, buildOffsets, CommandsId, buffers.Commands);
+                batch.SetComputeBufferParam(shader, buildOffsets, VisibleId, buffers.Visible);
+                batch.DispatchCompute(shader, buildOffsets, 1, 1, 1);
+                batch.SetComputeBufferParam(shader, writeCandidates, CellsId, cellBuffer);
+                batch.SetComputeBufferParam(shader, writeCandidates, CandidateCellsId, candidateBuffer);
+                batch.SetComputeBufferParam(shader, writeCandidates, ReservationsId, buffers.Reservations);
+                batch.SetComputeBufferParam(shader, writeCandidates, VisibleId, buffers.Visible);
+                batch.DispatchCompute(shader, writeCandidates, Groups(workCount), 1, 1);
+            }
+            Graphics.ExecuteCommandBuffer(batch);
         }
 
         internal (int instances, int draws) ReadDrawCounts(Camera camera)
@@ -529,6 +584,7 @@ namespace Glor
             foreach (CameraBuffers buffers in cameras.Values)
                 buffers.Dispose();
             cameras.Clear();
+            cullingCommands?.Release();
             candidateJobGeometry?.Dispose();
             cellBuffer?.Dispose();
             speciesBuffer?.Dispose();
