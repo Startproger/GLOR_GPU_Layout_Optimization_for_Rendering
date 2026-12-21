@@ -158,6 +158,7 @@ namespace Glor
         private readonly int cachedBlockCount;
         private readonly float[] viewDistances;
         private readonly Bounds fieldBounds;
+        private readonly Bounds?[] nonShadowSpeciesBounds;
         private readonly int capacity;
         private readonly int cellCount;
         private readonly int boundedCapacity;
@@ -188,7 +189,7 @@ namespace Glor
         private static readonly int CandidateCellsId = Shader.PropertyToID("_CandidateCells");
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling)
+            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies)
         {
             compact = mode != VegetationField.RenderMode.Glor03;
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
@@ -222,6 +223,9 @@ namespace Glor
                 if (i == 0) fieldBounds = cell.bounds;
                 else fieldBounds.Encapsulate(cell.bounds);
             }
+
+            if (cullNonShadowDrawsBySpecies)
+                nonShadowSpeciesBounds = BuildNonShadowSpeciesBounds(cells, species);
 
             float shortestDistance = float.PositiveInfinity;
             commands = new Args[species.Length * SlotsPerSpecies];
@@ -307,7 +311,7 @@ namespace Glor
         }
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling)
+            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -320,7 +324,7 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;
@@ -377,6 +381,57 @@ namespace Glor
             }
             return IndexCapacity;
         }
+
+        private static Bounds?[] BuildNonShadowSpeciesBounds(VegetationField.Cell[] cells,
+            VegetationField.Species[] species)
+        {
+            var bounds = new Bounds?[species.Length];
+            foreach (var cell in cells)
+            {
+                if (cell.count == 0)
+                    continue;
+                if (bounds[cell.species] is Bounds combined)
+                {
+                    combined.Encapsulate(cell.bounds);
+                    bounds[cell.species] = combined;
+                }
+                else
+                    bounds[cell.species] = cell.bounds;
+            }
+
+            // Packed instances have a positive uniform scale in [0, 255/64] and can have any yaw.
+            const float maximumScale = 255f / 64f;
+            for (int i = 0; i < species.Length; i++)
+            {
+                if (!(bounds[i] is Bounds combined))
+                    continue;
+
+                float radius = Mathf.Max(MeshRadius(species[i].nearMesh), MeshRadius(species[i].farMesh));
+                if (float.IsNaN(radius) || float.IsInfinity(radius))
+                {
+                    bounds[i] = null;
+                    continue;
+                }
+                // The center and size term allows for floating-point bounds and plane calculations.
+                float roundingMargin = 0.02f + (combined.center.magnitude + combined.extents.magnitude) * 2e-6f;
+                combined.Expand(2f * (maximumScale * radius + roundingMargin));
+                bounds[i] = combined;
+            }
+            return bounds;
+        }
+
+        private static float MeshRadius(Mesh mesh)
+        {
+            if (mesh == null)
+                return 0f;
+            Bounds bounds = mesh.bounds;
+            Vector3 center = bounds.center;
+            return (new Vector3(Mathf.Abs(center.x), Mathf.Abs(center.y), Mathf.Abs(center.z)) + bounds.extents).magnitude;
+        }
+
+        private bool IsNonShadowSpeciesOutside(Plane[] planes, int species) =>
+            nonShadowSpeciesBounds != null && nonShadowSpeciesBounds[species] is Bounds bounds &&
+            !GeometryUtility.TestPlanesAABB(planes, bounds);
 
         private bool CoversEntireField(Vector3 eye, float range)
         {
@@ -501,16 +556,30 @@ namespace Glor
 
             Bounds bounds = VegetationField.ToWorldBounds(fieldBounds, localToWorld);
             int submitted = 0;
+            int lastNonShadowSpecies = -1;
+            bool nonShadowOutside = false;
             for (int i = 0; i < meshes.Length; i++)
             {
                 if (meshes[i] == null)
                     continue;
+                int speciesIndex = i / SlotsPerSpecies;
+                if (nonShadowSpeciesBounds != null && i % 2 == 0)
+                {
+                    if (speciesIndex != lastNonShadowSpecies)
+                    {
+                        lastNonShadowSpecies = speciesIndex;
+                        nonShadowOutside = IsNonShadowSpeciesOutside(planes, speciesIndex);
+                    }
+                    if (nonShadowOutside)
+                        continue;
+                }
+
                 var parameters = new RenderParams(null)
                 {
                     camera = camera, layer = layer, worldBounds = bounds, receiveShadows = true,
                     shadowCastingMode = i % 2 == 1 ? ShadowCastingMode.On : ShadowCastingMode.Off
                 };
-                packed.DrawIndirect(parameters, meshes[i], i / SlotsPerSpecies, buffers.Commands, i, buffers.Visible,
+                packed.DrawIndirect(parameters, meshes[i], speciesIndex, buffers.Commands, i, buffers.Visible,
                     starts[i], compact);
                 submitted++;
             }
