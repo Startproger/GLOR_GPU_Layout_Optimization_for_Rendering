@@ -5,6 +5,8 @@
 #pragma kernel CountGroupedCells
 #pragma kernel WriteGroupedCells
 #pragma kernel CountSmallGroups
+#pragma kernel CountGroupedCellsHiZ
+#pragma kernel CountSmallGroupsHiZ
 #pragma kernel WriteSmallGroups
 #pragma kernel BuildOffsets
 #pragma kernel WriteVisible
@@ -12,6 +14,7 @@
 #pragma only_renderers d3d11
 
 #include "../../Shaders/InstanceLayout.hlsl"
+#include "../../Shaders/HiZQuery.hlsl"
 
 struct GlorSpecies
 {
@@ -31,6 +34,11 @@ struct GlorGroup
 
 StructuredBuffer<GlorGroup> _Groups;
 RWStructuredBuffer<uint> _GroupVisibility;
+StructuredBuffer<float> _HiZRadii;
+StructuredBuffer<float> _HiZDepths;
+uint2 _HiZSourceSize;
+float4x4 _HiZLocalToClip;
+uint _HiZReversedDepth;
 uint _GroupCount;
 uint _GroupDispatchWidth;
 
@@ -111,11 +119,47 @@ void CullCells(uint index : SV_DispatchThreadID)
         _Visible[destination + i] = cell.first + i;
 }
 
-void CountCell(uint workIndex, uint cellIndex)
+bool CellOccluded(GlorCell cell)
+{
+    float radius = _HiZRadii[cell.species];
+    if (!(radius >= 0.0 && radius < 1e6))
+        return false;
+
+    float3 extent = cell.extents + radius;
+    float2 first = 1.0;
+    float2 last = 0.0;
+    float nearest = 1.0;
+    [unroll]
+    for (uint corner = 0u; corner < 8u; corner++)
+    {
+        float3 direction = float3(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u) * 2.0 - 1.0;
+        float4 clip = mul(_HiZLocalToClip, float4(cell.center + direction * extent, 1.0));
+        if (!(clip.w > 0.0 && clip.z > 0.0 && clip.z < clip.w))
+            return false;
+
+        float3 ndc = clip.xyz / clip.w;
+        float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+        if (any(uv < 0.0) || any(uv > 1.0))
+            return false;
+        first = min(first, uv);
+        last = max(last, uv);
+        nearest = min(nearest, _HiZReversedDepth != 0u ? 1.0 - ndc.z : ndc.z);
+    }
+
+    // Expand to include rasterization differences and small camera jitter.
+    int2 firstPixel = int2(floor(first * _HiZSourceSize)) - 4;
+    int2 lastPixel = int2(ceil(last * _HiZSourceSize)) + 4;
+    return GlorHiZOccluded(_HiZDepths, _HiZSourceSize, firstPixel, lastPixel, nearest, 0.000002);
+}
+
+void CountCell(uint workIndex, uint cellIndex, bool useHiZ)
 {
     GlorCell cell = _Cells[cellIndex];
     uint slot;
     uint count = VisibleCount(cell, _Species[cell.species], slot);
+    // Shadow-casting instances still contribute outside the visible opaque surface.
+    if (useHiZ && count != 0u && (slot & 1u) == 0u && CellOccluded(cell))
+        count = 0u;
     uint command = cell.species * 4u + slot;
     uint offset = 0u;
     if (count != 0u)
@@ -127,14 +171,14 @@ void CountCell(uint workIndex, uint cellIndex)
 void CountCells(uint index : SV_DispatchThreadID)
 {
     if (index < _CellCount)
-        CountCell(index, index);
+        CountCell(index, index, false);
 }
 
 [numthreads(64, 1, 1)]
 void CountCandidateCells(uint index : SV_DispatchThreadID)
 {
     if (index < _CandidateCount)
-        CountCell(index, _CandidateCells[index]);
+        CountCell(index, _CandidateCells[index], false);
 }
 
 bool GroupIntersectsView(GlorGroup group)
@@ -163,7 +207,7 @@ bool GroupIntersectsView(GlorGroup group)
 
 groupshared uint groupCellCount;
 
-void CountGroup(uint3 id, uint thread, uint groupSize)
+void CountGroup(uint3 id, uint thread, uint groupSize, bool useHiZ)
 {
     uint group = id.y * _GroupDispatchWidth + id.x;
     if (group >= _GroupCount)
@@ -177,19 +221,31 @@ void CountGroup(uint3 id, uint thread, uint groupSize)
     }
     GroupMemoryBarrierWithGroupSync();
     if (thread < groupCellCount)
-        CountCell(first + thread, first + thread);
+        CountCell(first + thread, first + thread, useHiZ);
 }
 
 [numthreads(64, 1, 1)]
 void CountGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    CountGroup(id, thread, 64u);
+    CountGroup(id, thread, 64u, false);
 }
 
 [numthreads(32, 1, 1)]
 void CountSmallGroups(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    CountGroup(id, thread, 32u);
+    CountGroup(id, thread, 32u, false);
+}
+
+[numthreads(64, 1, 1)]
+void CountGroupedCellsHiZ(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    CountGroup(id, thread, 64u, true);
+}
+
+[numthreads(32, 1, 1)]
+void CountSmallGroupsHiZ(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    CountGroup(id, thread, 32u, true);
 }
 
 [numthreads(1, 1, 1)]

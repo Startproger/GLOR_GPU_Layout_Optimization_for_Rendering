@@ -1,0 +1,48 @@
+#pragma kernel ReduceSourceDepth
+#pragma kernel ReduceHiZLevel
+
+Texture2D<float> _SourceDepth;
+RWStructuredBuffer<float> _HiZ;
+uint _ReversedDepth;
+uint3 _HiZInput; // width, height, buffer offset
+uint3 _HiZOutput;
+
+float NormalDepth(uint2 pixel)
+{
+    float depth = _SourceDepth.Load(int3(pixel, 0));
+    if (!(depth >= 0.0 && depth <= 1.0))
+        return 1.0;
+    return _ReversedDepth != 0u ? 1.0 - depth : depth;
+}
+
+[numthreads(8, 8, 1)]
+void ReduceSourceDepth(uint2 pixel : SV_DispatchThreadID)
+{
+    if (any(pixel >= _HiZOutput.xy))
+        return;
+
+    uint2 first = pixel * 2u;
+    uint2 last = min(first + 1u, _HiZInput.xy - 1u);
+    // Keep the farthest depth, including any sample with no occluder.
+    _HiZ[_HiZOutput.z + pixel.y * _HiZOutput.x + pixel.x] =
+        max(max(NormalDepth(first), NormalDepth(uint2(last.x, first.y))),
+            max(NormalDepth(uint2(first.x, last.y)), NormalDepth(last)));
+}
+
+float PreviousDepth(uint2 pixel)
+{
+    return _HiZ[_HiZInput.z + pixel.y * _HiZInput.x + pixel.x];
+}
+
+[numthreads(8, 8, 1)]
+void ReduceHiZLevel(uint2 pixel : SV_DispatchThreadID)
+{
+    if (any(pixel >= _HiZOutput.xy))
+        return;
+
+    uint2 first = pixel * 2u;
+    uint2 last = min(first + 1u, _HiZInput.xy - 1u);
+    _HiZ[_HiZOutput.z + pixel.y * _HiZOutput.x + pixel.x] =
+        max(max(PreviousDepth(first), PreviousDepth(uint2(last.x, first.y))),
+            max(PreviousDepth(uint2(first.x, last.y)), PreviousDepth(last)));
+}

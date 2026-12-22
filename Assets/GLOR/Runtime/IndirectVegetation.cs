@@ -159,6 +159,7 @@ namespace Glor
         private readonly CommandBuffer cullingCommands;
         private readonly int reset;
         private readonly int cull;
+        private readonly int cullHiZ;
         private readonly int buildOffsets;
         private readonly int writeVisible;
         private readonly int cullCandidates;
@@ -184,6 +185,7 @@ namespace Glor
         private readonly GraphicsBuffer cellBuffer;
         private readonly GraphicsBuffer speciesBuffer;
         private readonly GraphicsBuffer groupBuffer;
+        private readonly GraphicsBuffer hiZRadii;
         private int GroupCount => groupBuffer?.count ?? 0;
         private readonly Args[] commands;
         private readonly Mesh[] meshes;
@@ -192,6 +194,11 @@ namespace Glor
         private static readonly int GroupsId = Shader.PropertyToID("_Groups");
         private static readonly int GroupCountId = Shader.PropertyToID("_GroupCount");
         private static readonly int GroupDispatchWidthId = Shader.PropertyToID("_GroupDispatchWidth");
+        private static readonly int HiZRadiiId = Shader.PropertyToID("_HiZRadii");
+        private static readonly int HiZDepthsId = Shader.PropertyToID("_HiZDepths");
+        private static readonly int HiZSizeId = Shader.PropertyToID("_HiZSourceSize");
+        private static readonly int HiZLocalToClipId = Shader.PropertyToID("_HiZLocalToClip");
+        private static readonly int HiZReversedId = Shader.PropertyToID("_HiZReversedDepth");
         private static readonly int GroupVisibilityId = Shader.PropertyToID("_GroupVisibility");
         private static readonly int CellsId = Shader.PropertyToID("_Cells");
         private static readonly int SpeciesId = Shader.PropertyToID("_Species");
@@ -210,7 +217,7 @@ namespace Glor
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            int groupSize, Bounds[] preparedGroupBounds)
+            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ)
         {
             bool groupCulling = groupSize != 0;
             compact = mode != VegetationField.RenderMode.Glor03;
@@ -323,6 +330,15 @@ namespace Glor
                 cellBuffer.SetData(gpuCells);
                 speciesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, gpuSpecies.Length, Marshal.SizeOf<GpuSpecies>());
                 speciesBuffer.SetData(gpuSpecies);
+                if (useHiZ)
+                {
+                    cullHiZ = shader.FindKernel(smallGroups ? "CountSmallGroupsHiZ" : "CountGroupedCellsHiZ");
+                    var radii = new float[species.Length];
+                    for (int i = 0; i < species.Length; i++)
+                        radii[i] = Mathf.Max(MeshRadius(species[i].nearMesh), MeshRadius(species[i].farMesh)) * (255f / 64f) + 0.02f;
+                    hiZRadii = new GraphicsBuffer(GraphicsBuffer.Target.Structured, radii.Length, sizeof(float));
+                    hiZRadii.SetData(radii);
+                }
                 if (groupCulling)
                 {
                     int groupCount = (cellCount - 1) / groupSize + 1;
@@ -353,7 +369,7 @@ namespace Glor
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            int groupSize, Bounds[] preparedGroupBounds)
+            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -366,7 +382,7 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds, useHiZ);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;
@@ -386,7 +402,7 @@ namespace Glor
         }
         internal long BufferBytes => (long)cellBuffer.count * cellBuffer.stride +
             (long)speciesBuffer.count * speciesBuffer.stride + IndexBytes +
-            (long)GroupCount * (groupBuffer?.stride ?? 0) +
+            (long)GroupCount * (groupBuffer?.stride ?? 0) + (long)(hiZRadii?.count ?? 0) * sizeof(float) +
             cameras.Count * (((long)IndexHeaderCount + CandidateCapacity + GroupCount) * sizeof(uint) + (long)ReservationCount * 3 * sizeof(uint) +
             (long)commands.Length * Args.size);
 
@@ -405,6 +421,13 @@ namespace Glor
             if (groupBuffer != null)
             {
                 shader.SetBuffer(cull, GroupsId, groupBuffer);
+                if (hiZRadii != null)
+                {
+                    shader.SetBuffer(cullHiZ, GroupsId, groupBuffer);
+                    shader.SetBuffer(cullHiZ, CellsId, cellBuffer);
+                    shader.SetBuffer(cullHiZ, SpeciesId, speciesBuffer);
+                    shader.SetBuffer(cullHiZ, HiZRadiiId, hiZRadii);
+                }
                 shader.SetInt(GroupCountId, GroupCount);
                 shader.SetInt(GroupDispatchWidthId, Math.Min(GroupCount, MaxDispatchWidth));
             }
@@ -497,7 +520,8 @@ namespace Glor
         }
 
         internal int Submit(Camera camera, PackedVegetation packed, Plane[] planes, Vector3 eye,
-            float range, float density, float shadowDistance, Matrix4x4 localToWorld, int layer)
+            float range, float density, float shadowDistance, Matrix4x4 localToWorld, int layer,
+            HiZPyramid pyramid, Matrix4x4 hiZLocalToClip)
         {
             int required = checked(RequiredIndexCapacity(range, out float candidateRange) + IndexHeaderCount);
             if (!cameras.TryGetValue(camera, out CameraBuffers buffers))
@@ -545,6 +569,14 @@ namespace Glor
             }
             int workCount = cellCount;
             int countKernel = cull;
+            if (pyramid != null && hiZRadii != null)
+            {
+                countKernel = cullHiZ;
+                shader.SetBuffer(cullHiZ, HiZDepthsId, pyramid.Depths);
+                shader.SetInts(HiZSizeId, pyramid.SourceSize.x, pyramid.SourceSize.y);
+                shader.SetInt(HiZReversedId, SystemInfo.usesReversedZBuffer ? 1 : 0);
+                shader.SetMatrix(HiZLocalToClipId, hiZLocalToClip);
+            }
             int writeKernel = writeVisible;
             var candidates = buffers.Candidates;
             bool useCandidates = candidateJobGeometry != null
@@ -716,6 +748,7 @@ namespace Glor
             cellBuffer?.Dispose();
             speciesBuffer?.Dispose();
             groupBuffer?.Dispose();
+            hiZRadii?.Dispose();
             if (shader == null)
                 return;
             if (Application.isPlaying)
