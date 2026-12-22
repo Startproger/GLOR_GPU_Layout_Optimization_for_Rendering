@@ -210,8 +210,9 @@ namespace Glor
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            bool groupCulling, Bounds[] preparedGroupBounds)
+            int groupSize, Bounds[] preparedGroupBounds)
         {
+            bool groupCulling = groupSize != 0;
             compact = mode != VegetationField.RenderMode.Glor03;
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
                 VegetationField.RenderMode.Glor061 or VegetationField.RenderMode.Glor062 or
@@ -309,11 +310,12 @@ namespace Glor
                 if (batchCulling)
                     cullingCommands = new CommandBuffer { name = "GLOR vegetation culling" };
                 reset = shader.FindKernel("ClearCounts");
-                cull = shader.FindKernel(groupCulling ? "CountGroupedCells" : alwaysUseCandidates && !bypassCandidatesWhenCovered ? "CountCandidateCells" : compact ? "CountCells" : "CullCells");
+                bool smallGroups = groupSize == VegetationCandidates.SmallCellsPerBlock;
+                cull = shader.FindKernel(groupCulling ? (smallGroups ? "CountSmallGroups" : "CountGroupedCells") : alwaysUseCandidates && !bypassCandidatesWhenCovered ? "CountCandidateCells" : compact ? "CountCells" : "CullCells");
                 if (compact)
                 {
                     buildOffsets = shader.FindKernel("BuildOffsets");
-                    writeVisible = shader.FindKernel(groupCulling ? "WriteGroupedCells" : alwaysUseCandidates && !bypassCandidatesWhenCovered ? "WriteCandidateVisible" : "WriteVisible");
+                    writeVisible = shader.FindKernel(groupCulling ? (smallGroups ? "WriteSmallGroups" : "WriteGroupedCells") : alwaysUseCandidates && !bypassCandidatesWhenCovered ? "WriteCandidateVisible" : "WriteVisible");
                 }
                 cullCandidates = chooseCulling || useJobs || bypassCandidatesWhenCovered ? shader.FindKernel("CountCandidateCells") : cull;
                 writeCandidates = chooseCulling || useJobs || bypassCandidatesWhenCovered ? shader.FindKernel("WriteCandidateVisible") : writeVisible;
@@ -323,9 +325,9 @@ namespace Glor
                 speciesBuffer.SetData(gpuSpecies);
                 if (groupCulling)
                 {
-                    int groupCount = Groups(cellCount);
+                    int groupCount = (cellCount - 1) / groupSize + 1;
                     var bounds = preparedGroupBounds?.Length == groupCount
-                        ? preparedGroupBounds : VegetationCandidates.BuildBlockBounds(cells);
+                        ? preparedGroupBounds : VegetationCandidates.BuildBlockBounds(cells, groupSize);
                     var groups = new GpuGroup[groupCount];
                     for (int i = 0; i < groupCount; i++)
                     {
@@ -334,7 +336,7 @@ namespace Glor
                     }
                     for (int i = 0; i < cells.Length; i++)
                     {
-                        ref var group = ref groups[i / ThreadsPerGroup];
+                        ref var group = ref groups[i / groupSize];
                         group.viewDistance = Mathf.Max(group.viewDistance, gpuSpecies[cells[i].species].viewDistance);
                     }
                     groupBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, groups.Length, Marshal.SizeOf<GpuGroup>());
@@ -351,7 +353,7 @@ namespace Glor
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            bool groupCulling, Bounds[] preparedGroupBounds)
+            int groupSize, Bounds[] preparedGroupBounds)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -364,7 +366,7 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupCulling, preparedGroupBounds);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;

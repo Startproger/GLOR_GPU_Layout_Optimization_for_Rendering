@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18, Glor074, Glor075, Glor08 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18, Glor074, Glor075, Glor08, Glor081 }
 
         [Serializable]
         public struct Species
@@ -45,6 +45,8 @@ namespace Glor
             public Hash128 sourceHash;
             public int[] cellOrder;
             public Bounds[] groupBounds;
+            public Bounds[] smallGroupBounds;
+            public bool adaptiveGroupsPrepared;
             public PackedVegetation.QuantizedInstance[] instances;
         }
 
@@ -103,6 +105,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor081", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor081;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor08", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor08;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor075", StringComparison.OrdinalIgnoreCase)))
@@ -268,13 +272,16 @@ namespace Glor
             var packedData = PackedVegetation.PreparePositions(sorted, sortedCells);
             if (packedData == null)
                 return false;
+            var groupBounds = VegetationCandidates.BuildBlockBounds(sortedCells);
             preparedInstances = new PreparedInstances
             {
                 source = data,
                 revision = PreparedInstanceRevision,
                 sourceHash = Hash128.Compute(words),
                 cellOrder = order,
-                groupBounds = VegetationCandidates.BuildBlockBounds(sortedCells),
+                groupBounds = groupBounds,
+                smallGroupBounds = VegetationCandidates.SelectSmallBlockBounds(sortedCells, groupBounds),
+                adaptiveGroupsPrepared = true,
                 instances = packedData
             };
             return true;
@@ -329,12 +336,12 @@ namespace Glor
             if (spatial && contiguous)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08) ? GetPreparedInstances(words) : null;
+                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081) ? GetPreparedInstances(words) : null;
                 var sourceCells = cells;
                 var order = prepared?.cellOrder ?? GetSpatialOrder(sourceCells);
                 using NativeArray<int> sorted = SortSpatially(source, sourceCells, order, prepared == null, out Cell[] sortedCells);
                 SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
-                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08;
+                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081;
                 packed = PackedVegetation.Create(sorted, species, useQuantized ? sortedCells : null, prepared?.instances);
                 if (packed != null)
                 {
@@ -344,11 +351,30 @@ namespace Glor
                     {
                         bool usePreparedCapacity = mode == RenderMode.Glor067 || useQuantized;
                         int[] table = usePreparedCapacity ? GetPreparedCapacity(words, cursor) : null;
-                        var indirectMode = mode is RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 ? RenderMode.Glor071 : mode;
+                        var indirectMode = mode is RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 ? RenderMode.Glor071 : mode;
+                        int groupSize = 0;
+                        Bounds[] groupBounds = null;
+                        if (mode is RenderMode.Glor08 or RenderMode.Glor081)
+                        {
+                            groupSize = VegetationCandidates.CellsPerBlock;
+                            groupBounds = prepared?.groupBounds;
+                            if (mode == RenderMode.Glor081)
+                            {
+                                groupBounds ??= VegetationCandidates.BuildBlockBounds(cells);
+                                var small = prepared?.adaptiveGroupsPrepared == true
+                                    ? prepared.smallGroupBounds
+                                    : VegetationCandidates.SelectSmallBlockBounds(cells, groupBounds);
+                                if (small != null && small.Length > 0)
+                                {
+                                    groupSize = VegetationCandidates.SmallCellsPerBlock;
+                                    groupBounds = small;
+                                }
+                            }
+                        }
                         indirect = IndirectVegetation.TryCreate(cells, species, indirectMode, range, table,
                             batchCulling: mode == RenderMode.Glor074,
                             cullNonShadowDrawsBySpecies: mode == RenderMode.Glor075,
-                            groupCulling: mode == RenderMode.Glor08, preparedGroupBounds: prepared?.groupBounds);
+                            groupSize, groupBounds);
                         if (indirect != null)
                         {
                             if (packed.IsQuantized)

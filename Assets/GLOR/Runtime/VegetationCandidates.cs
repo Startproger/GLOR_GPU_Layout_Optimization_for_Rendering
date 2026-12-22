@@ -11,6 +11,7 @@ namespace Glor
         internal const float BoundsTolerance = 0.01f;
         internal const float BlockReusePadding = 12f;
         internal const int CellsPerBlock = 64;
+        internal const int SmallCellsPerBlock = 32;
 
         internal readonly struct Block
         {
@@ -112,23 +113,69 @@ namespace Glor
             return MinimumPadding;
         }
 
-        internal static Bounds[] BuildBlockBounds(VegetationField.Cell[] cells)
+        internal static Bounds[] BuildBlockBounds(VegetationField.Cell[] cells, int groupSize = CellsPerBlock)
         {
-            var blocks = BuildBlocks(cells, null);
+            var blocks = BuildBlocks(cells, null, groupSize);
             var bounds = new Bounds[blocks.Length];
             for (int i = 0; i < bounds.Length; i++)
                 bounds[i] = blocks[i].Bounds;
             return bounds;
         }
 
-        internal static Block[] BuildBlocks(VegetationField.Cell[] cells, float[] viewDistances)
+        internal static Bounds[] SelectSmallBlockBounds(VegetationField.Cell[] cells, Bounds[] large)
+        {
+            var small = BuildBlockBounds(cells, SmallCellsPerBlock);
+            if (small.Length == large.Length)
+                return small;
+
+            var field = large[0];
+            for (int i = 1; i < large.Length; i++)
+                field.Encapsulate(large[i]);
+
+            // Compare a set of 90-degree horizontal views spread over the field.
+            // Each group test is charged as two cell tests to account for dispatch and synchronization.
+            double largeWork = EstimatePlaneWork(large, CellsPerBlock, cells.Length, field);
+            double smallWork = EstimatePlaneWork(small, SmallCellsPerBlock, cells.Length, field);
+            return smallWork < largeWork ? small : null;
+        }
+
+        private static double EstimatePlaneWork(Bounds[] groups, int groupSize, int cells, Bounds field)
+        {
+            double work = 0;
+            // Sample at most 512 groups for each view. This also keeps the unbaked load path bounded.
+            int step = (groups.Length - 1) / 512 + 1;
+            for (int x = -1; x <= 1; x++)
+            for (int z = -1; z <= 1; z++)
+            {
+                var eye = field.center + new Vector3(x * field.extents.x, 0f, z * field.extents.z) * 0.65f;
+                for (int azimuth = 0; azimuth < 8; azimuth++)
+                {
+                    float angle = azimuth * Mathf.PI * 0.25f;
+                    var left = new Vector3(Mathf.Sin(angle + Mathf.PI * 0.25f), 0f, Mathf.Cos(angle + Mathf.PI * 0.25f));
+                    var right = new Vector3(left.z * -1f, 0f, left.x);
+                    for (int i = 0; i < groups.Length; i += step)
+                    {
+                        int weight = Math.Min(step, groups.Length - i);
+                        work += 2.0 * weight;
+                        var offset = groups[i].center - eye;
+                        var extent = groups[i].extents;
+                        if (Vector3.Dot(left, offset) + Mathf.Abs(left.x) * extent.x + Mathf.Abs(left.z) * extent.z >= 0f &&
+                            Vector3.Dot(right, offset) + Mathf.Abs(right.x) * extent.x + Mathf.Abs(right.z) * extent.z >= 0f)
+                            work += Math.Min((long)weight * groupSize, cells - i * groupSize);
+                    }
+                }
+            }
+            return work;
+        }
+
+        internal static Block[] BuildBlocks(VegetationField.Cell[] cells, float[] viewDistances, int groupSize = CellsPerBlock)
         {
             // Cells are already ordered by their Morton codes. Keep that order within and across blocks.
-            var blocks = new Block[(cells.Length + CellsPerBlock - 1) / CellsPerBlock];
+            var blocks = new Block[(cells.Length + groupSize - 1) / groupSize];
             for (int i = 0; i < blocks.Length; i++)
             {
-                int start = i * CellsPerBlock;
-                int end = Math.Min(start + CellsPerBlock, cells.Length);
+                int start = i * groupSize;
+                int end = Math.Min(start + groupSize, cells.Length);
                 Vector3 min = cells[start].bounds.min;
                 Vector3 max = cells[start].bounds.max;
                 float viewDistance = 0f;

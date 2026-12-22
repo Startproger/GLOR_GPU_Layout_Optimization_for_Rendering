@@ -4,6 +4,8 @@
 #pragma kernel CountCandidateCells
 #pragma kernel CountGroupedCells
 #pragma kernel WriteGroupedCells
+#pragma kernel CountSmallGroups
+#pragma kernel WriteSmallGroups
 #pragma kernel BuildOffsets
 #pragma kernel WriteVisible
 #pragma kernel WriteCandidateVisible
@@ -161,22 +163,33 @@ bool GroupIntersectsView(GlorGroup group)
 
 groupshared uint groupCellCount;
 
-[numthreads(64, 1, 1)]
-void CountGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+void CountGroup(uint3 id, uint thread, uint groupSize)
 {
     uint group = id.y * _GroupDispatchWidth + id.x;
     if (group >= _GroupCount)
         return;
 
-    uint first = group * 64u;
+    uint first = group * groupSize;
     if (thread == 0u)
     {
-        groupCellCount = GroupIntersectsView(_Groups[group]) ? min(64u, _CellCount - first) : 0u;
+        groupCellCount = GroupIntersectsView(_Groups[group]) ? min(groupSize, _CellCount - first) : 0u;
         _GroupVisibility[group] = groupCellCount;
     }
     GroupMemoryBarrierWithGroupSync();
     if (thread < groupCellCount)
         CountCell(first + thread, first + thread);
+}
+
+[numthreads(64, 1, 1)]
+void CountGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    CountGroup(id, thread, 64u);
+}
+
+[numthreads(32, 1, 1)]
+void CountSmallGroups(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    CountGroup(id, thread, 32u);
 }
 
 [numthreads(1, 1, 1)]
@@ -217,8 +230,7 @@ void WriteCandidateVisible(uint index : SV_DispatchThreadID)
         WriteCell(index, _CandidateCells[index]);
 }
 
-[numthreads(64, 1, 1)]
-void WriteGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+void WriteGroup(uint3 id, uint thread, uint groupSize)
 {
     uint group = id.y * _GroupDispatchWidth + id.x;
     // The count pass writes no reservations for rejected groups.
@@ -226,7 +238,19 @@ void WriteGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
         return;
     if (thread < _GroupVisibility[group])
     {
-        uint cell = group * 64u + thread;
+        uint cell = group * groupSize + thread;
         WriteCell(cell, cell);
     }
+}
+
+[numthreads(64, 1, 1)]
+void WriteGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    WriteGroup(id, thread, 64u);
+}
+
+[numthreads(32, 1, 1)]
+void WriteSmallGroups(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    WriteGroup(id, thread, 32u);
 }
