@@ -13,6 +13,32 @@ float4x4 _GlorWorldToField;
 static float4x4 glorObjectToWorld;
 static float4x4 glorWorldToObject;
 
+#if defined(GLOR_LOD_CROSSFADE)
+    StructuredBuffer<float> _GlorLodAmounts;
+    float _GlorLodRole;
+    static float4 glorLodFade;
+    #undef unity_LODFade
+    #define unity_LODFade glorLodFade
+    #ifndef LOD_FADE_CROSSFADE
+        #define LOD_FADE_CROSSFADE 1
+    #endif
+
+    // Use the same screen mask in all URP passes without relying on a global dither texture.
+    #if !defined(GLOR_HDRP)
+        #define UNIVERSAL_PIPELINE_LODCROSSFADE_INCLUDED
+        void LODFadeCrossFade(float4 positionCS)
+        {
+            uint2 pixel = (uint2)positionCS.xy;
+            uint hash = pixel.x * 1597334677u ^ pixel.y * 3812015801u;
+            hash ^= hash >> 16u;
+            hash *= 2246822519u;
+            float threshold = (float)(hash & 65535u) * (1.0 / 65536.0);
+            float fade = unity_LODFade.x;
+            clip(fade >= 0.0 ? fade - threshold : threshold + fade);
+        }
+    #endif
+#endif
+
 void GlorSetup()
 {
     uint index = _GlorFirstInstance + unity_InstanceID;
@@ -25,6 +51,13 @@ void GlorSetup()
     #else
         GlorInstance instance = _GlorInstances[index];
     #endif
+    #if defined(GLOR_LOD_CROSSFADE) && defined(GLOR_QUANTIZED_INSTANCES)
+        uint cellIndex = _GlorQuantizedInstances[index].z >> 14u;
+        float amount = _GlorLodAmounts[cellIndex];
+        float fade = (amount > 0.0 && amount < 1.0) ? (1.0 - amount) * _GlorLodRole : 1.0;
+        glorLodFade = fade.xxxx;
+    #endif
+
     float scale = (instance.scaleAndYaw & 255u) * (1.0 / 64.0);
     float angle = ((instance.scaleAndYaw >> 8) & 65535u) * (TWO_PI / 65536.0);
     float s, c;

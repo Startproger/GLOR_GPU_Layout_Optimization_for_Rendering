@@ -30,6 +30,8 @@ namespace Glor
         private static readonly int InstancesId = Shader.PropertyToID("_GlorInstances");
         private static readonly int QuantizedInstancesId = Shader.PropertyToID("_GlorQuantizedInstances");
         private static readonly int InstanceCellsId = Shader.PropertyToID("_GlorInstanceCells");
+        private static readonly int LodAmountsId = Shader.PropertyToID("_GlorLodAmounts");
+        private static readonly int LodRoleId = Shader.PropertyToID("_GlorLodRole");
         private static readonly int FirstInstanceId = Shader.PropertyToID("_GlorFirstInstance");
         private static readonly int VisibleInstancesId = Shader.PropertyToID("_GlorVisibleInstances");
         private static readonly int UseVisibleInstancesId = Shader.PropertyToID("_GlorUseVisibleInstances");
@@ -50,7 +52,7 @@ namespace Glor
         }
 
         internal static PackedVegetation Create(NativeArray<int> words, VegetationField.Species[] species,
-            VegetationField.Cell[] cells = null, QuantizedInstance[] prepared = null)
+            VegetationField.Cell[] cells = null, QuantizedInstance[] prepared = null, bool lodBlend = false)
         {
             if (SystemInfo.graphicsShaderLevel < 45)
             {
@@ -114,6 +116,8 @@ namespace Glor
                     };
                     if (useQuantized)
                         result.materials[i].EnableKeyword("GLOR_QUANTIZED_INSTANCES");
+                    if (useQuantized && lodBlend && CanBlendLod(species[i]))
+                        result.materials[i].EnableKeyword("GLOR_LOD_CROSSFADE");
                 }
                 return result;
             }
@@ -186,6 +190,12 @@ namespace Glor
             return (uint)Mathf.RoundToInt(Mathf.Clamp01((coordinate - min) / size) * CoordinateMask);
         }
 
+        internal static bool CanBlendLod(VegetationField.Species type) =>
+            type.nearMesh != null && type.farMesh != null && type.nearMesh != type.farMesh &&
+            type.material != null && !float.IsNaN(type.lodDistance) && !float.IsInfinity(type.lodDistance) && type.lodDistance > 0f;
+
+        internal void BindLodAmounts(GraphicsBuffer amounts) => properties.SetBuffer(LodAmountsId, amounts);
+
         internal void BindInstanceCells(GraphicsBuffer cells) => properties.SetBuffer(InstanceCellsId, cells);
 
         internal void SetFieldMatrices(Matrix4x4 fieldToWorld, Matrix4x4 worldToField)
@@ -203,11 +213,12 @@ namespace Glor
         }
 
         internal void DrawIndirect(RenderParams parameters, Mesh mesh, int species, GraphicsBuffer commands,
-            int command, GraphicsBuffer visible, int start, bool compact)
+            int command, GraphicsBuffer visible, int start, bool compact, float lodRole)
         {
             properties.SetInt(FirstInstanceId, compact ? command : start);
             properties.SetInt(UseVisibleInstancesId, compact ? 2 : 1);
             properties.SetBuffer(VisibleInstancesId, visible);
+            properties.SetFloat(LodRoleId, lodRole);
             parameters.material = materials[species];
             parameters.matProps = properties;
             Graphics.RenderMeshIndirect(parameters, mesh, commands, 1, command);

@@ -9,6 +9,12 @@
 #pragma kernel CountSmallGroupsHiZ
 #pragma kernel CountGroupedCellsTemporalHiZ
 #pragma kernel CountSmallGroupsTemporalHiZ
+#pragma kernel CountGroupedCellsLod
+#pragma kernel CountSmallGroupsLod
+#pragma kernel CountGroupedCellsTemporalLod
+#pragma kernel CountSmallGroupsTemporalLod
+#pragma kernel WriteGroupedCellsLod
+#pragma kernel WriteSmallGroupsLod
 #pragma kernel WriteSmallGroups
 #pragma kernel BuildOffsets
 #pragma kernel WriteVisible
@@ -39,6 +45,8 @@ RWStructuredBuffer<uint> _GroupVisibility;
 StructuredBuffer<float> _HiZRadii;
 StructuredBuffer<float> _HiZDepths;
 RWStructuredBuffer<uint> _HiZHistory;
+RWStructuredBuffer<float> _LodAmounts;
+RWStructuredBuffer<uint> _LodOffsets;
 uint _HiZFrame;
 uint2 _HiZSourceSize;
 float4x4 _HiZLocalToClip;
@@ -74,14 +82,15 @@ void ClearCounts(uint command : SV_DispatchThreadID)
         _Commands.Store(InstanceCountAddress(command), 0u);
 }
 
-uint VisibleCount(GlorCell cell, GlorSpecies species, out uint slot)
+uint VisibleCount(GlorCell cell, GlorSpecies species, out uint slot, out float distanceSquared)
 {
     slot = 0u;
+    distanceSquared = 0.0;
     if (cell.count == 0u)
         return 0u;
     precise float limit = species.viewDistance * _Range;
     precise float3 delta = max(0.0, abs(_Eye - cell.center) - cell.extents);
-    precise float distanceSquared = dot(delta, delta);
+    distanceSquared = dot(delta, delta);
     precise float limitSquared = limit * limit;
     if (limit <= 0.0 || distanceSquared > limitSquared)
         return 0u;
@@ -112,7 +121,8 @@ void CullCells(uint index : SV_DispatchThreadID)
     GlorCell cell = _Cells[index];
     GlorSpecies species = _Species[cell.species];
     uint slot;
-    uint count = VisibleCount(cell, species, slot);
+    float distanceSquared;
+    uint count = VisibleCount(cell, species, slot, distanceSquared);
     if (count == 0u)
         return;
 
@@ -156,11 +166,13 @@ bool CellOccluded(GlorCell cell)
     return GlorHiZOccluded(_HiZDepths, _HiZSourceSize, firstPixel, lastPixel, nearest, 0.000002);
 }
 
-void CountCell(uint workIndex, uint cellIndex, bool useHiZ, bool temporalHiZ)
+void CountCell(uint workIndex, uint cellIndex, bool useHiZ, bool temporalHiZ, bool lodBlend)
 {
     GlorCell cell = _Cells[cellIndex];
     uint slot;
-    uint count = VisibleCount(cell, _Species[cell.species], slot);
+    GlorSpecies species = _Species[cell.species];
+    float distanceSquared;
+    uint count = VisibleCount(cell, species, slot, distanceSquared);
     // Shadow-casting instances still contribute outside the visible opaque surface.
     if (useHiZ && count != 0u && (slot & 1u) == 0u)
     {
@@ -183,6 +195,24 @@ void CountCell(uint workIndex, uint cellIndex, bool useHiZ, bool temporalHiZ)
                 count = 0u;
         }
     }
+    if (lodBlend && count != 0u)
+    {
+        float amount = 0.0;
+        if ((species.meshFlags & 4u) != 0u)
+        {
+            float halfWidth = max(0.25, species.lodDistance * 0.15);
+            float start = max(0.0, species.lodDistance - halfWidth);
+            amount = saturate((sqrt(distanceSquared) - start) / (species.lodDistance + halfWidth - start));
+            if (amount > 0.0 && amount < 1.0)
+            {
+                slot &= 1u;
+                uint secondOffset;
+                _Commands.InterlockedAdd(InstanceCountAddress(cell.species * 4u + slot + 2u), count, secondOffset);
+                _LodOffsets[workIndex] = secondOffset;
+            }
+        }
+        _LodAmounts[workIndex] = amount;
+    }
     uint command = cell.species * 4u + slot;
     uint offset = 0u;
     if (count != 0u)
@@ -194,14 +224,14 @@ void CountCell(uint workIndex, uint cellIndex, bool useHiZ, bool temporalHiZ)
 void CountCells(uint index : SV_DispatchThreadID)
 {
     if (index < _CellCount)
-        CountCell(index, index, false, false);
+        CountCell(index, index, false, false, false);
 }
 
 [numthreads(64, 1, 1)]
 void CountCandidateCells(uint index : SV_DispatchThreadID)
 {
     if (index < _CandidateCount)
-        CountCell(index, _CandidateCells[index], false, false);
+        CountCell(index, _CandidateCells[index], false, false, false);
 }
 
 bool GroupIntersectsView(GlorGroup group)
@@ -230,7 +260,7 @@ bool GroupIntersectsView(GlorGroup group)
 
 groupshared uint groupCellCount;
 
-void CountGroup(uint3 id, uint thread, uint groupSize, bool useHiZ, bool temporalHiZ)
+void CountGroup(uint3 id, uint thread, uint groupSize, bool useHiZ, bool temporalHiZ, bool lodBlend)
 {
     uint group = id.y * _GroupDispatchWidth + id.x;
     if (group >= _GroupCount)
@@ -244,43 +274,67 @@ void CountGroup(uint3 id, uint thread, uint groupSize, bool useHiZ, bool tempora
     }
     GroupMemoryBarrierWithGroupSync();
     if (thread < groupCellCount)
-        CountCell(first + thread, first + thread, useHiZ, temporalHiZ);
+        CountCell(first + thread, first + thread, useHiZ, temporalHiZ, lodBlend);
 }
 
 [numthreads(64, 1, 1)]
 void CountGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    CountGroup(id, thread, 64u, false, false);
+    CountGroup(id, thread, 64u, false, false, false);
 }
 
 [numthreads(32, 1, 1)]
 void CountSmallGroups(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    CountGroup(id, thread, 32u, false, false);
+    CountGroup(id, thread, 32u, false, false, false);
 }
 
 [numthreads(64, 1, 1)]
 void CountGroupedCellsHiZ(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    CountGroup(id, thread, 64u, true, false);
+    CountGroup(id, thread, 64u, true, false, false);
 }
 
 [numthreads(32, 1, 1)]
 void CountSmallGroupsHiZ(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    CountGroup(id, thread, 32u, true, false);
+    CountGroup(id, thread, 32u, true, false, false);
 }
 
 [numthreads(64, 1, 1)]
 void CountGroupedCellsTemporalHiZ(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    CountGroup(id, thread, 64u, true, true);
+    CountGroup(id, thread, 64u, true, true, false);
 }
 
 [numthreads(32, 1, 1)]
 void CountSmallGroupsTemporalHiZ(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    CountGroup(id, thread, 32u, true, true);
+    CountGroup(id, thread, 32u, true, true, false);
+}
+
+[numthreads(64, 1, 1)]
+void CountGroupedCellsLod(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    CountGroup(id, thread, 64u, false, false, true);
+}
+
+[numthreads(32, 1, 1)]
+void CountSmallGroupsLod(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    CountGroup(id, thread, 32u, false, false, true);
+}
+
+[numthreads(64, 1, 1)]
+void CountGroupedCellsTemporalLod(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    CountGroup(id, thread, 64u, true, true, true);
+}
+
+[numthreads(32, 1, 1)]
+void CountSmallGroupsTemporalLod(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    CountGroup(id, thread, 32u, true, true, true);
 }
 
 [numthreads(1, 1, 1)]
@@ -295,7 +349,7 @@ void BuildOffsets(uint unused : SV_DispatchThreadID)
     }
 }
 
-void WriteCell(uint workIndex, uint cellIndex)
+void WriteCell(uint workIndex, uint cellIndex, bool lodBlend)
 {
     uint3 reservation = _Reservations[workIndex];
     if (reservation.z == 0u)
@@ -305,23 +359,29 @@ void WriteCell(uint workIndex, uint cellIndex)
     uint first = _Cells[cellIndex].first;
     for (uint i = 0u; i < reservation.z; i++)
         _Visible[destination + i] = first + i;
+    if (lodBlend && _LodAmounts[workIndex] > 0.0 && _LodAmounts[workIndex] < 1.0)
+    {
+        uint second = _Visible[reservation.x + 2u] + _LodOffsets[workIndex];
+        for (uint i = 0u; i < reservation.z; i++)
+            _Visible[second + i] = first + i;
+    }
 }
 
 [numthreads(64, 1, 1)]
 void WriteVisible(uint index : SV_DispatchThreadID)
 {
     if (index < _CellCount)
-        WriteCell(index, index);
+        WriteCell(index, index, false);
 }
 
 [numthreads(64, 1, 1)]
 void WriteCandidateVisible(uint index : SV_DispatchThreadID)
 {
     if (index < _CandidateCount)
-        WriteCell(index, _CandidateCells[index]);
+        WriteCell(index, _CandidateCells[index], false);
 }
 
-void WriteGroup(uint3 id, uint thread, uint groupSize)
+void WriteGroup(uint3 id, uint thread, uint groupSize, bool lodBlend)
 {
     uint group = id.y * _GroupDispatchWidth + id.x;
     // The count pass writes no reservations for rejected groups.
@@ -330,18 +390,30 @@ void WriteGroup(uint3 id, uint thread, uint groupSize)
     if (thread < _GroupVisibility[group])
     {
         uint cell = group * groupSize + thread;
-        WriteCell(cell, cell);
+        WriteCell(cell, cell, lodBlend);
     }
 }
 
 [numthreads(64, 1, 1)]
 void WriteGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    WriteGroup(id, thread, 64u);
+    WriteGroup(id, thread, 64u, false);
 }
 
 [numthreads(32, 1, 1)]
 void WriteSmallGroups(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    WriteGroup(id, thread, 32u);
+    WriteGroup(id, thread, 32u, false);
+}
+
+[numthreads(64, 1, 1)]
+void WriteGroupedCellsLod(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    WriteGroup(id, thread, 64u, true);
+}
+
+[numthreads(32, 1, 1)]
+void WriteSmallGroupsLod(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    WriteGroup(id, thread, 32u, true);
 }

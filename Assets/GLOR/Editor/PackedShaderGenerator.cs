@@ -16,6 +16,7 @@ namespace Glor.Editor
         private const string PackedInclude = "#include \"Assets/GLOR/Shaders/PackedVegetation.hlsl\"";
         private const string Procedural = " procedural:GlorSetup";
         private const string QuantizedVariant = "#pragma multi_compile_local _ GLOR_QUANTIZED_INSTANCES";
+        private const string LodVariant = "#pragma multi_compile_local_fragment _ GLOR_LOD_CROSSFADE";
 
         [InitializeOnLoadMethod]
         private static void ScheduleGeneration()
@@ -69,7 +70,7 @@ namespace Glor.Editor
 
         private static string AddQuantizedVariant(string shader) =>
             Regex.Replace(shader, @"(^[ \t]*#pragma instancing_options [^\r\n]*procedural:GlorSetup[^\r\n]*)",
-                "$1\n            " + QuantizedVariant, RegexOptions.Multiline);
+                "$1\n            " + QuantizedVariant, RegexOptions.Multiline).Replace("#pragma multi_compile _ LOD_FADE_CROSSFADE", LodVariant);
 
         private static string ReadPackage(string package, string path)
         {
