@@ -44,6 +44,7 @@ namespace Glor
             public uint start;
             public uint capacity;
             public uint meshFlags;
+            public float shadowRangeScale;
         }
 
         private sealed class CameraBuffers : IDisposable
@@ -244,7 +245,7 @@ namespace Glor
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend)
+            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, float[] shadowRangeScales)
         {
             this.temporalHiZ = temporalHiZ;
             bool groupCulling = groupSize != 0;
@@ -304,7 +305,10 @@ namespace Glor
                     flags |= 4u;
                     lodEligibleInstances = checked(lodEligibleInstances + (int)info.capacity);
                 }
+                if (type.AllowsShadowCasting)
+                    flags |= 8u;
                 info.meshFlags = flags;
+                info.shadowRangeScale = shadowRangeScales?[i] ?? 1f;
                 gpuSpecies[i] = info;
 
                 for (int slot = 0; slot < SlotsPerSpecies; slot++)
@@ -314,7 +318,7 @@ namespace Glor
                     starts[command] = capacity;
                     capacity = checked(capacity + (int)info.capacity);
                     if (mesh == null || type.material == null || info.capacity == 0 ||
-                        (slot % 2 == 1 && type.viewDistance > 100f))
+                        (slot % 2 == 1 && !type.AllowsShadowCasting))
                         continue;
                     meshes[command] = mesh;
                     commands[command] = new Args
@@ -406,7 +410,7 @@ namespace Glor
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend)
+            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, float[] shadowRangeScales)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -419,7 +423,7 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds, useHiZ, temporalHiZ, lodBlend);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds, useHiZ, temporalHiZ, lodBlend, shadowRangeScales);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;

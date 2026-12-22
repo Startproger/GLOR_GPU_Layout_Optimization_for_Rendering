@@ -27,7 +27,7 @@ namespace Glor.Editor
             {
                 RenderMode.Unity, RenderMode.Glor01, RenderMode.Glor02, RenderMode.Glor03, RenderMode.Glor031,
                 RenderMode.Glor04, RenderMode.Glor05, RenderMode.Glor06, RenderMode.Glor061, RenderMode.Glor062,
-                RenderMode.Glor063, RenderMode.Glor064, RenderMode.Glor065, RenderMode.Glor066, RenderMode.Glor067, RenderMode.Glor07, RenderMode.Glor071, RenderMode.Glor073, RenderMode.Glor074, RenderMode.Glor075, RenderMode.Glor08, RenderMode.Glor081, RenderMode.Glor082, RenderMode.Glor083, RenderMode.Glor084
+                RenderMode.Glor063, RenderMode.Glor064, RenderMode.Glor065, RenderMode.Glor066, RenderMode.Glor067, RenderMode.Glor07, RenderMode.Glor071, RenderMode.Glor073, RenderMode.Glor074, RenderMode.Glor075, RenderMode.Glor08, RenderMode.Glor081, RenderMode.Glor082, RenderMode.Glor083, RenderMode.Glor084, RenderMode.Glor085
             };
             var vegetation = new PopupField<RenderMode>(modes, VegetationField.Mode, ModeLabel, ModeLabel)
             {
@@ -82,6 +82,7 @@ namespace Glor.Editor
             RenderMode.Glor082 => "GLOR 0.8.2 (Hi-Z)",
             RenderMode.Glor083 => "GLOR 0.8.3 (Hi-Z history)",
             RenderMode.Glor084 => "GLOR 0.8.4 (LOD crossfade)",
+            RenderMode.Glor085 => "GLOR 0.8.5 (shadow distance)",
             _ => "Unity"
         };
 

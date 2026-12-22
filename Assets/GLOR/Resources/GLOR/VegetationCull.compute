@@ -31,6 +31,7 @@ struct GlorSpecies
     uint start;
     uint capacity;
     uint meshFlags;
+    float shadowRangeScale;
 };
 
 struct GlorGroup
@@ -106,7 +107,7 @@ uint VisibleCount(GlorCell cell, GlorSpecies species, out uint slot, out float d
     bool far = (species.meshFlags & 2u) != 0u && distanceSquared >= species.lodDistance * species.lodDistance;
     if (!far && (species.meshFlags & 1u) == 0u)
         return 0u;
-    bool shadow = distanceSquared <= _ShadowDistanceSquared && species.viewDistance <= 100.0;
+    bool shadow = distanceSquared <= _ShadowDistanceSquared && (species.meshFlags & 8u) != 0u;
     slot = (far ? 2u : 0u) + (shadow ? 1u : 0u);
     precise float fraction = limit > 100.0 ? 1.0 : lerp(1.0, 0.32, saturate(1.6 * distanceSquared / limitSquared));
     precise float amount = (cell.count * _Density) * fraction;
@@ -195,6 +196,11 @@ void CountCell(uint workIndex, uint cellIndex, bool useHiZ, bool temporalHiZ, bo
                 count = 0u;
         }
     }
+    // Make the shadow decision after Hi-Z so it never changes the color visibility policy.
+    if ((slot & 1u) != 0u && species.shadowRangeScale < 1.0 &&
+        distanceSquared > _ShadowDistanceSquared * species.shadowRangeScale * species.shadowRangeScale)
+        slot &= ~1u;
+
     if (lodBlend && count != 0u)
     {
         float amount = 0.0;
