@@ -11,7 +11,8 @@ namespace Glor
     internal sealed class IndirectVegetation : IDisposable
     {
         private const int SlotsPerSpecies = 4;
-        private const int ThreadsPerGroup = 64;
+        private const int ThreadsPerGroup = VegetationCandidates.CellsPerBlock;
+        private const int MaxDispatchWidth = 65535;
         private const double ShrinkDelaySeconds = 3;
         private const double CandidateShrinkDelaySeconds = 2;
         private const float MaximumHeldRangeDifference = 0.5f;
@@ -25,6 +26,14 @@ namespace Glor
             public Vector3 extents;
             public uint count;
             public uint species;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GpuGroup
+        {
+            public Vector3 center;
+            public float viewDistance;
+            public Vector3 extents;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -42,6 +51,7 @@ namespace Glor
             internal readonly GraphicsBuffer Commands;
             internal GraphicsBuffer Visible { get; private set; }
             internal readonly GraphicsBuffer Reservations;
+            internal readonly GraphicsBuffer GroupVisibility;
             internal readonly VegetationCandidates Candidates;
             private int pendingShrink;
             private double shrinkSince;
@@ -49,7 +59,7 @@ namespace Glor
             private double belowHeldRangeSince = double.PositiveInfinity;
 
             internal CameraBuffers(Args[] commands, int indexCount, int reservationCount,
-                int candidateCapacity, int cachedBlockCount, VegetationCandidateJobs.Geometry jobGeometry)
+                int candidateCapacity, int cachedBlockCount, VegetationCandidateJobs.Geometry jobGeometry, int groupCount)
             {
                 Commands = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments | GraphicsBuffer.Target.Raw,
                     commands.Length, Args.size);
@@ -59,6 +69,8 @@ namespace Glor
                     Visible = new GraphicsBuffer(GraphicsBuffer.Target.Structured, indexCount, sizeof(uint));
                     if (reservationCount > 0)
                         Reservations = new GraphicsBuffer(GraphicsBuffer.Target.Structured, reservationCount, 3 * sizeof(uint));
+                    if (groupCount > 0)
+                        GroupVisibility = new GraphicsBuffer(GraphicsBuffer.Target.Structured, groupCount, sizeof(uint));
                     if (candidateCapacity > 0)
                         Candidates = new VegetationCandidates(candidateCapacity, cachedBlockCount, jobGeometry);
                 }
@@ -66,6 +78,7 @@ namespace Glor
                 {
                     Visible?.Dispose();
                     Reservations?.Dispose();
+                    GroupVisibility?.Dispose();
                     Commands.Dispose();
                     throw;
                 }
@@ -133,6 +146,7 @@ namespace Glor
             {
                 Visible.Dispose();
                 Reservations?.Dispose();
+                GroupVisibility?.Dispose();
                 Candidates?.Dispose();
                 Commands.Dispose();
             }
@@ -169,10 +183,16 @@ namespace Glor
         private readonly float minimumViewDistance;
         private readonly GraphicsBuffer cellBuffer;
         private readonly GraphicsBuffer speciesBuffer;
+        private readonly GraphicsBuffer groupBuffer;
+        private int GroupCount => groupBuffer?.count ?? 0;
         private readonly Args[] commands;
         private readonly Mesh[] meshes;
         private readonly int[] starts;
 
+        private static readonly int GroupsId = Shader.PropertyToID("_Groups");
+        private static readonly int GroupCountId = Shader.PropertyToID("_GroupCount");
+        private static readonly int GroupDispatchWidthId = Shader.PropertyToID("_GroupDispatchWidth");
+        private static readonly int GroupVisibilityId = Shader.PropertyToID("_GroupVisibility");
         private static readonly int CellsId = Shader.PropertyToID("_Cells");
         private static readonly int SpeciesId = Shader.PropertyToID("_Species");
         private static readonly int CommandsId = Shader.PropertyToID("_Commands");
@@ -189,7 +209,8 @@ namespace Glor
         private static readonly int CandidateCellsId = Shader.PropertyToID("_CandidateCells");
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies)
+            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
+            bool groupCulling, Bounds[] preparedGroupBounds)
         {
             compact = mode != VegetationField.RenderMode.Glor03;
             bool useBoundedCapacity = mode is VegetationField.RenderMode.Glor06 or
@@ -200,14 +221,13 @@ namespace Glor
             useCandidateHysteresis = mode is VegetationField.RenderMode.Glor066 or VegetationField.RenderMode.Glor067 or VegetationField.RenderMode.Glor07 or VegetationField.RenderMode.Glor071 or VegetationField.RenderMode.Glor073;
             bypassCandidatesWhenCovered = mode == VegetationField.RenderMode.Glor073;
             bool useJobs = mode == VegetationField.RenderMode.Glor064;
-            bool alwaysUseCandidates = mode == VegetationField.RenderMode.Glor04 || (useBoundedCapacity && !useJobs);
+            bool alwaysUseCandidates = !groupCulling && (mode == VegetationField.RenderMode.Glor04 || (useBoundedCapacity && !useJobs));
             chooseCulling = mode == VegetationField.RenderMode.Glor05;
             useManagedBoundsDistance = mode == VegetationField.RenderMode.Glor061;
             if (alwaysUseCandidates || chooseCulling || useJobs)
-            {
                 candidateCells = cells;
+            if (candidateCells != null || groupCulling)
                 viewDistances = new float[species.Length];
-            }
             cellCount = cells.Length;
             var gpuCells = new GpuCell[cellCount];
             var gpuSpecies = new GpuSpecies[species.Length];
@@ -266,11 +286,11 @@ namespace Glor
             }
 
             minimumViewDistance = shortestDistance;
-            if (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063 ||
-                useAdaptiveCapacity)
+            if (candidateCells != null && (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063 ||
+                useAdaptiveCapacity))
                 candidateBlocks = VegetationCandidates.BuildBlocks(candidateCells, viewDistances);
             if (mode == VegetationField.RenderMode.Glor063 || useAdaptiveCapacity)
-                cachedBlockCount = candidateBlocks.Length;
+                cachedBlockCount = candidateBlocks?.Length ?? 0;
 
             boundedRange = range;
             boundedCapacity = useBoundedCapacity && !useAdaptiveCapacity
@@ -289,11 +309,11 @@ namespace Glor
                 if (batchCulling)
                     cullingCommands = new CommandBuffer { name = "GLOR vegetation culling" };
                 reset = shader.FindKernel("ClearCounts");
-                cull = shader.FindKernel(alwaysUseCandidates && !bypassCandidatesWhenCovered ? "CountCandidateCells" : compact ? "CountCells" : "CullCells");
+                cull = shader.FindKernel(groupCulling ? "CountGroupedCells" : alwaysUseCandidates && !bypassCandidatesWhenCovered ? "CountCandidateCells" : compact ? "CountCells" : "CullCells");
                 if (compact)
                 {
                     buildOffsets = shader.FindKernel("BuildOffsets");
-                    writeVisible = shader.FindKernel(alwaysUseCandidates && !bypassCandidatesWhenCovered ? "WriteCandidateVisible" : "WriteVisible");
+                    writeVisible = shader.FindKernel(groupCulling ? "WriteGroupedCells" : alwaysUseCandidates && !bypassCandidatesWhenCovered ? "WriteCandidateVisible" : "WriteVisible");
                 }
                 cullCandidates = chooseCulling || useJobs || bypassCandidatesWhenCovered ? shader.FindKernel("CountCandidateCells") : cull;
                 writeCandidates = chooseCulling || useJobs || bypassCandidatesWhenCovered ? shader.FindKernel("WriteCandidateVisible") : writeVisible;
@@ -301,6 +321,25 @@ namespace Glor
                 cellBuffer.SetData(gpuCells);
                 speciesBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, gpuSpecies.Length, Marshal.SizeOf<GpuSpecies>());
                 speciesBuffer.SetData(gpuSpecies);
+                if (groupCulling)
+                {
+                    int groupCount = Groups(cellCount);
+                    var bounds = preparedGroupBounds?.Length == groupCount
+                        ? preparedGroupBounds : VegetationCandidates.BuildBlockBounds(cells);
+                    var groups = new GpuGroup[groupCount];
+                    for (int i = 0; i < groupCount; i++)
+                    {
+                        groups[i].center = bounds[i].center;
+                        groups[i].extents = bounds[i].extents;
+                    }
+                    for (int i = 0; i < cells.Length; i++)
+                    {
+                        ref var group = ref groups[i / ThreadsPerGroup];
+                        group.viewDistance = Mathf.Max(group.viewDistance, gpuSpecies[cells[i].species].viewDistance);
+                    }
+                    groupBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, groups.Length, Marshal.SizeOf<GpuGroup>());
+                    groupBuffer.SetData(groups);
+                }
                 BindFieldBuffers();
             }
             catch
@@ -311,7 +350,8 @@ namespace Glor
         }
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
-            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies)
+            VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
+            bool groupCulling, Bounds[] preparedGroupBounds)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -324,7 +364,7 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupCulling, preparedGroupBounds);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;
@@ -344,7 +384,8 @@ namespace Glor
         }
         internal long BufferBytes => (long)cellBuffer.count * cellBuffer.stride +
             (long)speciesBuffer.count * speciesBuffer.stride + IndexBytes +
-            cameras.Count * (((long)IndexHeaderCount + CandidateCapacity) * sizeof(uint) + (long)ReservationCount * 3 * sizeof(uint) +
+            (long)GroupCount * (groupBuffer?.stride ?? 0) +
+            cameras.Count * (((long)IndexHeaderCount + CandidateCapacity + GroupCount) * sizeof(uint) + (long)ReservationCount * 3 * sizeof(uint) +
             (long)commands.Length * Args.size);
 
         private void BindFieldBuffers()
@@ -358,6 +399,12 @@ namespace Glor
                 shader.SetBuffer(cullCandidates, CellsId, cellBuffer);
                 shader.SetBuffer(cullCandidates, SpeciesId, speciesBuffer);
                 shader.SetBuffer(writeCandidates, CellsId, cellBuffer);
+            }
+            if (groupBuffer != null)
+            {
+                shader.SetBuffer(cull, GroupsId, groupBuffer);
+                shader.SetInt(GroupCountId, GroupCount);
+                shader.SetInt(GroupDispatchWidthId, Math.Min(GroupCount, MaxDispatchWidth));
             }
             shader.SetInt(CellCountId, cellCount);
             shader.SetInt(CommandCountId, commands.Length);
@@ -462,7 +509,7 @@ namespace Glor
                     cameras.Remove(closed);
                 }
                 closedCameras.Clear();
-                buffers = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount, candidateJobGeometry);
+                buffers = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount, candidateJobGeometry, GroupCount);
                 cameras.Add(camera, buffers);
             }
             else if (adaptiveCapacities != null)
@@ -471,7 +518,7 @@ namespace Glor
             }
             else if (buffers.Visible.count < required)
             {
-                var larger = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount, candidateJobGeometry);
+                var larger = new CameraBuffers(commands, required, ReservationCount, CandidateCapacity, cachedBlockCount, candidateJobGeometry, GroupCount);
                 cameras[camera] = larger;
                 buffers.Dispose();
                 buffers = larger;
@@ -542,7 +589,16 @@ namespace Glor
                     shader.SetBuffer(countKernel, ReservationsId, buffers.Reservations);
                 else
                     shader.SetBuffer(countKernel, VisibleId, buffers.Visible);
-                shader.Dispatch(countKernel, Groups(workCount), 1, 1);
+                int dispatchWidth = Groups(workCount);
+                int dispatchHeight = 1;
+                if (groupBuffer != null)
+                {
+                    dispatchWidth = Math.Min(GroupCount, MaxDispatchWidth);
+                    dispatchHeight = (GroupCount - 1) / dispatchWidth + 1;
+                    shader.SetBuffer(countKernel, GroupVisibilityId, buffers.GroupVisibility);
+                    shader.SetBuffer(writeKernel, GroupVisibilityId, buffers.GroupVisibility);
+                }
+                shader.Dispatch(countKernel, dispatchWidth, dispatchHeight, 1);
                 if (compact)
                 {
                     shader.SetBuffer(buildOffsets, CommandsId, buffers.Commands);
@@ -550,7 +606,7 @@ namespace Glor
                     shader.Dispatch(buildOffsets, 1, 1, 1);
                     shader.SetBuffer(writeKernel, ReservationsId, buffers.Reservations);
                     shader.SetBuffer(writeKernel, VisibleId, buffers.Visible);
-                    shader.Dispatch(writeKernel, Groups(workCount), 1, 1);
+                    shader.Dispatch(writeKernel, dispatchWidth, dispatchHeight, 1);
                 }
             }
 
@@ -657,6 +713,7 @@ namespace Glor
             candidateJobGeometry?.Dispose();
             cellBuffer?.Dispose();
             speciesBuffer?.Dispose();
+            groupBuffer?.Dispose();
             if (shader == null)
                 return;
             if (Application.isPlaying)

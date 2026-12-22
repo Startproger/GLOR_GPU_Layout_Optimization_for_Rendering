@@ -2,6 +2,8 @@
 #pragma kernel CullCells
 #pragma kernel CountCells
 #pragma kernel CountCandidateCells
+#pragma kernel CountGroupedCells
+#pragma kernel WriteGroupedCells
 #pragma kernel BuildOffsets
 #pragma kernel WriteVisible
 #pragma kernel WriteCandidateVisible
@@ -17,6 +19,18 @@ struct GlorSpecies
     uint capacity;
     uint meshFlags;
 };
+
+struct GlorGroup
+{
+    float3 center;
+    float viewDistance;
+    float3 extents;
+};
+
+StructuredBuffer<GlorGroup> _Groups;
+RWStructuredBuffer<uint> _GroupVisibility;
+uint _GroupCount;
+uint _GroupDispatchWidth;
 
 StructuredBuffer<GlorCell> _Cells;
 StructuredBuffer<GlorSpecies> _Species;
@@ -121,6 +135,50 @@ void CountCandidateCells(uint index : SV_DispatchThreadID)
         CountCell(index, _CandidateCells[index]);
 }
 
+bool GroupIntersectsView(GlorGroup group)
+{
+    precise float limit = group.viewDistance * _Range;
+    if (limit <= 0.0)
+        return false;
+
+    // Round toward visibility at the range and plane boundaries.
+    float3 rangeMargin = (abs(_Eye) + abs(group.center) + group.extents) * 4e-6 + 0.001;
+    precise float3 delta = max(0.0, abs(_Eye - group.center) - group.extents - rangeMargin);
+    if (dot(delta, delta) > limit * limit)
+        return false;
+
+    [unroll]
+    for (uint plane = 0u; plane < 6u; plane++)
+    {
+        float4 p = _Frustum[plane];
+        float radius = dot(abs(p.xyz), group.extents);
+        float margin = (dot(abs(p.xyz), abs(group.center)) + radius + abs(p.w)) * 4e-6 + 0.001;
+        if (dot(p.xyz, group.center) + radius + p.w < -margin)
+            return false;
+    }
+    return true;
+}
+
+groupshared uint groupCellCount;
+
+[numthreads(64, 1, 1)]
+void CountGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    uint group = id.y * _GroupDispatchWidth + id.x;
+    if (group >= _GroupCount)
+        return;
+
+    uint first = group * 64u;
+    if (thread == 0u)
+    {
+        groupCellCount = GroupIntersectsView(_Groups[group]) ? min(64u, _CellCount - first) : 0u;
+        _GroupVisibility[group] = groupCellCount;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (thread < groupCellCount)
+        CountCell(first + thread, first + thread);
+}
+
 [numthreads(1, 1, 1)]
 void BuildOffsets(uint unused : SV_DispatchThreadID)
 {
@@ -157,4 +215,18 @@ void WriteCandidateVisible(uint index : SV_DispatchThreadID)
 {
     if (index < _CandidateCount)
         WriteCell(index, _CandidateCells[index]);
+}
+
+[numthreads(64, 1, 1)]
+void WriteGroupedCells(uint3 id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    uint group = id.y * _GroupDispatchWidth + id.x;
+    // The count pass writes no reservations for rejected groups.
+    if (group >= _GroupCount)
+        return;
+    if (thread < _GroupVisibility[group])
+    {
+        uint cell = group * 64u + thread;
+        WriteCell(cell, cell);
+    }
 }

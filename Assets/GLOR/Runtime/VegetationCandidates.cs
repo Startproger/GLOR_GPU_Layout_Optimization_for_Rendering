@@ -10,7 +10,7 @@ namespace Glor
         private const float MaximumPadding = 24f;
         internal const float BoundsTolerance = 0.01f;
         internal const float BlockReusePadding = 12f;
-        private const int CellsPerBlock = 64;
+        internal const int CellsPerBlock = 64;
 
         internal readonly struct Block
         {
@@ -112,6 +112,15 @@ namespace Glor
             return MinimumPadding;
         }
 
+        internal static Bounds[] BuildBlockBounds(VegetationField.Cell[] cells)
+        {
+            var blocks = BuildBlocks(cells, null);
+            var bounds = new Bounds[blocks.Length];
+            for (int i = 0; i < bounds.Length; i++)
+                bounds[i] = blocks[i].Bounds;
+            return bounds;
+        }
+
         internal static Block[] BuildBlocks(VegetationField.Cell[] cells, float[] viewDistances)
         {
             // Cells are already ordered by their Morton codes. Keep that order within and across blocks.
@@ -128,7 +137,8 @@ namespace Glor
                     ref readonly var cell = ref cells[cellIndex];
                     min = Vector3.Min(min, cell.bounds.min);
                     max = Vector3.Max(max, cell.bounds.max);
-                    viewDistance = Mathf.Max(viewDistance, viewDistances[cell.species]);
+                    if (viewDistances != null)
+                        viewDistance = Mathf.Max(viewDistance, viewDistances[cell.species]);
                 }
 
                 var bounds = new Bounds();

@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18, Glor074, Glor075 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18, Glor074, Glor075, Glor08 }
 
         [Serializable]
         public struct Species
@@ -44,6 +44,7 @@ namespace Glor
             public int revision;
             public Hash128 sourceHash;
             public int[] cellOrder;
+            public Bounds[] groupBounds;
             public PackedVegetation.QuantizedInstance[] instances;
         }
 
@@ -102,6 +103,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor08", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor08;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor075", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor075;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor074", StringComparison.OrdinalIgnoreCase)))
@@ -271,6 +274,7 @@ namespace Glor
                 revision = PreparedInstanceRevision,
                 sourceHash = Hash128.Compute(words),
                 cellOrder = order,
+                groupBounds = VegetationCandidates.BuildBlockBounds(sortedCells),
                 instances = packedData
             };
             return true;
@@ -325,12 +329,12 @@ namespace Glor
             if (spatial && contiguous)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075) ? GetPreparedInstances(words) : null;
+                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08) ? GetPreparedInstances(words) : null;
                 var sourceCells = cells;
                 var order = prepared?.cellOrder ?? GetSpatialOrder(sourceCells);
                 using NativeArray<int> sorted = SortSpatially(source, sourceCells, order, prepared == null, out Cell[] sortedCells);
                 SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
-                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075;
+                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08;
                 packed = PackedVegetation.Create(sorted, species, useQuantized ? sortedCells : null, prepared?.instances);
                 if (packed != null)
                 {
@@ -340,10 +344,11 @@ namespace Glor
                     {
                         bool usePreparedCapacity = mode == RenderMode.Glor067 || useQuantized;
                         int[] table = usePreparedCapacity ? GetPreparedCapacity(words, cursor) : null;
-                        var indirectMode = mode is RenderMode.Glor074 or RenderMode.Glor075 ? RenderMode.Glor071 : mode;
+                        var indirectMode = mode is RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 ? RenderMode.Glor071 : mode;
                         indirect = IndirectVegetation.TryCreate(cells, species, indirectMode, range, table,
                             batchCulling: mode == RenderMode.Glor074,
-                            cullNonShadowDrawsBySpecies: mode == RenderMode.Glor075);
+                            cullNonShadowDrawsBySpecies: mode == RenderMode.Glor075,
+                            groupCulling: mode == RenderMode.Glor08, preparedGroupBounds: prepared?.groupBounds);
                         if (indirect != null)
                         {
                             if (packed.IsQuantized)
