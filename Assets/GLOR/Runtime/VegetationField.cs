@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18, Glor074, Glor075, Glor08, Glor081, Glor082, Glor083, Glor084, Glor085, Glor09 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18, Glor074, Glor075, Glor08, Glor081, Glor082, Glor083, Glor084, Glor085, Glor09, Glor091 }
 
         [Serializable]
         public struct Species
@@ -112,6 +112,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor091", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor091;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor09", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor09;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor085", StringComparison.OrdinalIgnoreCase)))
@@ -353,12 +355,12 @@ namespace Glor
             if (spatial && contiguous)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09) ? GetPreparedInstances(words) : null;
+                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091) ? GetPreparedInstances(words) : null;
                 var sourceCells = cells;
                 var order = prepared?.cellOrder ?? GetSpatialOrder(sourceCells);
                 using NativeArray<int> sorted = SortSpatially(source, sourceCells, order, prepared == null, out Cell[] sortedCells);
                 SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
-                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09;
+                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091;
                 packed = PackedVegetation.Create(sorted, species, useQuantized ? sortedCells : null, prepared?.instances,
                     lodBlend: mode is RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09);
                 if (packed != null)
@@ -369,14 +371,14 @@ namespace Glor
                     {
                         bool usePreparedCapacity = mode == RenderMode.Glor067 || useQuantized;
                         int[] table = usePreparedCapacity ? GetPreparedCapacity(words, cursor) : null;
-                        var indirectMode = mode is RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 ? RenderMode.Glor071 : mode;
+                        var indirectMode = mode is RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 ? RenderMode.Glor071 : mode;
                         int groupSize = 0;
                         Bounds[] groupBounds = null;
-                        if (mode is RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09)
+                        if (mode is RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091)
                         {
                             groupSize = VegetationCandidates.CellsPerBlock;
                             groupBounds = prepared?.groupBounds;
-                            if (mode is RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09)
+                            if (mode is RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091)
                             {
                                 groupBounds ??= VegetationCandidates.BuildBlockBounds(cells);
                                 var small = prepared?.adaptiveGroupsPrepared == true
@@ -392,10 +394,11 @@ namespace Glor
                         indirect = IndirectVegetation.TryCreate(cells, species, indirectMode, range, table,
                             batchCulling: mode == RenderMode.Glor074,
                             cullNonShadowDrawsBySpecies: mode == RenderMode.Glor075,
-                            groupSize, groupBounds, useHiZ: mode is RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09,
-                            temporalHiZ: mode is RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09,
+                            groupSize, groupBounds, useHiZ: mode is RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091,
+                            temporalHiZ: mode is RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091,
                             lodBlend: (mode is RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09) && packed.IsQuantized,
-                            shadowRangeScales: mode is RenderMode.Glor085 or RenderMode.Glor09 ? GetShadowRangeScales(source, sourceCells) : null);
+                            switchAfterLodBand: mode == RenderMode.Glor091,
+                            shadowRangeScales: mode is RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 ? GetShadowRangeScales(source, sourceCells) : null);
                         if (indirect != null)
                         {
                             if (packed.IsQuantized)
@@ -573,7 +576,7 @@ namespace Glor
             {
                 HiZPyramid pyramid = null;
                 Matrix4x4 hiZLocalToClip = default;
-                if ((ActiveMode is RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09) && hiZOccluders != null &&
+                if ((ActiveMode is RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091) && hiZOccluders != null &&
                     hiZOccluders.TryBuild(camera, out pyramid, out Matrix4x4 viewProjection))
                 {
                     HiZActive = true;

@@ -113,7 +113,7 @@ namespace Glor
 
         private void LateUpdate()
         {
-            if (VegetationField.Mode != VegetationField.RenderMode.Glor09 || !SystemInfo.supportsInstancing)
+            if (VegetationField.Mode is not (VegetationField.RenderMode.Glor09 or VegetationField.RenderMode.Glor091) || !SystemInfo.supportsInstancing)
             {
                 if (initialized)
                     Release();

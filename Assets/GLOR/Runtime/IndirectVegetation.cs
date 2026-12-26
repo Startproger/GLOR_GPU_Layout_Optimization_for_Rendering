@@ -245,7 +245,7 @@ namespace Glor
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, float[] shadowRangeScales)
+            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, bool switchAfterLodBand, float[] shadowRangeScales)
         {
             this.temporalHiZ = temporalHiZ;
             bool groupCulling = groupSize != 0;
@@ -299,6 +299,9 @@ namespace Glor
                 if (viewDistances != null)
                     viewDistances[i] = info.viewDistance;
                 info.lodDistance = type.lodDistance;
+                // Keep the near mesh until the original crossfade would have finished.
+                if (switchAfterLodBand && PackedVegetation.CanBlendLod(type))
+                    info.lodDistance += Mathf.Max(0.25f, type.lodDistance * 0.15f);
                 info.start = (uint)capacity;
                 if (lodBlend && PackedVegetation.CanBlendLod(type))
                 {
@@ -410,7 +413,7 @@ namespace Glor
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, float[] shadowRangeScales)
+            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, bool switchAfterLodBand, float[] shadowRangeScales)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -423,7 +426,7 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds, useHiZ, temporalHiZ, lodBlend, shadowRangeScales);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds, useHiZ, temporalHiZ, lodBlend, switchAfterLodBand, shadowRangeScales);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;
