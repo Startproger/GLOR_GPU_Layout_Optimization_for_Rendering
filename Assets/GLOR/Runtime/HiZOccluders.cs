@@ -70,7 +70,8 @@ namespace Glor
             foreach (var occluder in occluders)
             {
                 var renderer = occluder.Renderer;
-                if (renderer == null || !renderer.enabled || renderer.forceRenderingOff ||
+                if (renderer == null || !renderer.enabled ||
+                    (renderer.forceRenderingOff && !StaticObjectBatches.IsManagedRenderer(renderer)) ||
                     !renderer.gameObject.activeInHierarchy ||
                     (camera.cullingMask & (1 << renderer.gameObject.layer)) == 0)
                     continue;
