@@ -34,9 +34,11 @@ namespace Glor
         private Vector3 eye;
         private float viewDistance;
         private bool available;
+        private bool wholeField;
 
         public int ResidentTiles { get; private set; }
-        public bool UsingTiles => available && ready;
+        public bool UsingTiles => available && ready && !wholeField;
+        public bool UsingWholeField => available && wholeField;
         internal bool AnyHiZActive { get; private set; }
         internal bool CanStream(VegetationField field) =>
             Application.isPlaying && isActiveAndEnabled && field.isActiveAndEnabled && source != null && source == field.Data && tiles is { Length: > 0 };
@@ -44,10 +46,23 @@ namespace Glor
         private void LateUpdate()
         {
             owner ??= GetComponent<VegetationField>();
-            Camera camera = Camera.main;
-            available = VegetationField.Mode == VegetationField.RenderMode.Glor094 &&
+            Camera camera = VegetationField.StreamingMode ? Camera.main : null;
+            available =
                 CanStream(owner) && camera != null && camera.gameObject.scene == gameObject.scene;
             if (!available)
+            {
+                wholeField = false;
+                Clear();
+                return;
+            }
+
+            eye = transform.InverseTransformPoint(camera.transform.position);
+            viewDistance = owner.StreamingDistance;
+            // Keep the single indirect renderer when every tile can contribute.
+            // A small exit margin avoids switching layouts at the tile boundary.
+            wholeField = VegetationField.Mode == VegetationField.RenderMode.Glor095 &&
+                CoversAllTiles(viewDistance + (wholeField ? Mathf.Min(64f, preloadMargin) : 0f));
+            if (wholeField)
             {
                 Clear();
                 return;
@@ -55,8 +70,6 @@ namespace Glor
 
             slots ??= Array.ConvertAll(tiles, _ => new Slot());
             shadowScales ??= owner.StreamingShadowScales();
-            eye = transform.InverseTransformPoint(camera.transform.position);
-            viewDistance = owner.StreamingDistance;
             float preload = viewDistance + preloadMargin;
             float unload = viewDistance + Mathf.Max(preloadMargin, unloadMargin);
             float best = float.PositiveInfinity;
@@ -102,6 +115,15 @@ namespace Glor
 
             if (!pending && next >= 0)
                 slots[next].request = Resources.LoadAsync<TextAsset>(tiles[next].resourcePath);
+        }
+
+        private bool CoversAllTiles(float distance)
+        {
+            float squared = distance * distance;
+            foreach (var tile in tiles)
+                if (tile.bounds.SqrDistance(eye) > squared)
+                    return false;
+            return true;
         }
 
         private void Load(Slot slot, int index)
@@ -219,16 +241,18 @@ namespace Glor
         private void OnDisable()
         {
             available = false;
+            wholeField = false;
             Clear();
             if (slots == null)
                 return;
             foreach (var slot in slots)
                 if (slot.request != null)
                 {
-                    slot.request.completed += _ =>
+                    ResourceRequest request = slot.request;
+                    request.completed += _ =>
                     {
                         // A re-enabled controller may already have consumed this request.
-                        if (slot.request == null || (this != null && isActiveAndEnabled))
+                        if (slot.request != request || (this != null && isActiveAndEnabled))
                             return;
                         if (slot.request.asset is TextAsset asset)
                             Resources.UnloadAsset(asset);

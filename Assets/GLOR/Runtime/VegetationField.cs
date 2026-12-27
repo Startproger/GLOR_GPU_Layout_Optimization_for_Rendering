@@ -15,7 +15,7 @@ namespace Glor
         private const int InstancesPerDraw = 511;
         private const int CellsPerRegion = 32;
 
-        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18, Glor074, Glor075, Glor08, Glor081, Glor082, Glor083, Glor084, Glor085, Glor09, Glor091, Glor092, Glor093, Glor094 }
+        public enum RenderMode { Unity, Glor01, Glor02, Glor03, Glor031, Glor04, Glor05, Glor06, Glor061, Glor062, Glor063, Glor064, Glor065, Glor066, Glor067, Glor07, Glor071, Glor073 = 18, Glor074, Glor075, Glor08, Glor081, Glor082, Glor083, Glor084, Glor085, Glor09, Glor091, Glor092, Glor093, Glor094, Glor095 }
 
         [Serializable]
         public struct Species
@@ -89,6 +89,7 @@ namespace Glor
         private RenderMode? loadedMode;
         private VegetationStreaming streaming;
         private float[] sharedShadowScales;
+        private bool isStreamingTile;
         private int pointCount;
         private float maxDistance;
 
@@ -103,16 +104,17 @@ namespace Glor
         }
         public RenderMode ActiveMode { get; private set; }
         public int PointCount => pointCount;
-        private bool UsingTiles => Mode == RenderMode.Glor094 && streaming != null && streaming.UsingTiles;
+        private bool UsingTiles => StreamingMode && streaming != null && streaming.UsingTiles;
+        internal static bool StreamingMode => Mode is RenderMode.Glor094 or RenderMode.Glor095;
         public long PackedBufferBytes => (packed?.BufferBytes ?? 0) +
-            (Mode == RenderMode.Glor094 && streaming != null ? streaming.BufferBytes(field => field.packed?.BufferBytes ?? 0) : 0);
+            (StreamingMode && streaming != null ? streaming.BufferBytes(field => field.packed?.BufferBytes ?? 0) : 0);
         public long IndirectBufferBytes => (indirect?.BufferBytes ?? 0) +
-            (Mode == RenderMode.Glor094 && streaming != null ? streaming.BufferBytes(field => field.indirect?.BufferBytes ?? 0) : 0) +
+            (StreamingMode && streaming != null ? streaming.BufferBytes(field => field.indirect?.BufferBytes ?? 0) : 0) +
             (HiZActive ? hiZOccluders.BufferBytes : 0);
         public bool HiZActive { get; private set; }
         public void SetHiZOccluders(HiZOccluders occluders) => hiZOccluders = occluders;
         public long IndirectIndexBytes => (indirect?.IndexBytes ?? 0) +
-            (Mode == RenderMode.Glor094 && streaming != null ? streaming.BufferBytes(field => field.indirect?.IndexBytes ?? 0) : 0);
+            (StreamingMode && streaming != null ? streaming.BufferBytes(field => field.indirect?.IndexBytes ?? 0) : 0);
         public int SubmittedInstances { get; private set; }
         public int SubmittedDraws { get; private set; }
         public int CandidateCells { get; private set; }
@@ -121,6 +123,8 @@ namespace Glor
         private static RenderMode CommandLineMode()
         {
             string[] args = Environment.GetCommandLineArgs();
+            if (Array.Exists(args, arg => string.Equals(arg, "-glor095", StringComparison.OrdinalIgnoreCase)))
+                return RenderMode.Glor095;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor094", StringComparison.OrdinalIgnoreCase)))
                 return RenderMode.Glor094;
             if (Array.Exists(args, arg => string.Equals(arg, "-glor093", StringComparison.OrdinalIgnoreCase)))
@@ -207,6 +211,7 @@ namespace Glor
         internal void ConfigureStreamingTile(VegetationField tile, TextAsset tileData, float[] shadowScales)
         {
             tile.Configure(tileData, species, shadowDistance, density, range);
+            tile.isStreamingTile = true;
             tile.sharedShadowScales = shadowScales;
             tile.SetHiZOccluders(hiZOccluders);
             tile.Load(RenderMode.Glor094);
@@ -399,15 +404,15 @@ namespace Glor
             if (spatial && contiguous)
             {
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094) ? GetPreparedInstances(words) : null;
+                var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095) ? GetPreparedInstances(words) : null;
                 var sourceCells = cells;
                 var order = prepared?.cellOrder ?? GetSpatialOrder(sourceCells);
                 using NativeArray<int> sorted = SortSpatially(source, sourceCells, order, prepared == null, out Cell[] sortedCells);
                 SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
-                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094;
+                bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095;
                 packed = PackedVegetation.Create(sorted, species, useQuantized ? sortedCells : null, prepared?.instances,
                     lodBlend: mode is RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09,
-                    useWind: mode is RenderMode.Glor093 or RenderMode.Glor094);
+                    useWind: mode is RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095);
                 if (packed != null)
                 {
                     cells = sortedCells;
@@ -416,14 +421,14 @@ namespace Glor
                     {
                         bool usePreparedCapacity = mode == RenderMode.Glor067 || useQuantized;
                         int[] table = usePreparedCapacity ? GetPreparedCapacity(words, cursor) : null;
-                        var indirectMode = mode is RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 ? RenderMode.Glor071 : mode;
+                        var indirectMode = mode is RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095 ? RenderMode.Glor071 : mode;
                         int groupSize = 0;
                         Bounds[] groupBounds = null;
-                        if (mode is RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094)
+                        if (mode is RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095)
                         {
                             groupSize = VegetationCandidates.CellsPerBlock;
                             groupBounds = prepared?.groupBounds;
-                            if (mode is RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094)
+                            if (mode is RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095)
                             {
                                 groupBounds ??= VegetationCandidates.BuildBlockBounds(cells);
                                 var small = prepared?.adaptiveGroupsPrepared == true
@@ -439,12 +444,12 @@ namespace Glor
                         indirect = IndirectVegetation.TryCreate(cells, species, indirectMode, range, table,
                             batchCulling: mode == RenderMode.Glor074,
                             cullNonShadowDrawsBySpecies: mode == RenderMode.Glor075,
-                            groupSize, groupBounds, useHiZ: mode is RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094,
-                            temporalHiZ: mode is RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094,
+                            groupSize, groupBounds, useHiZ: mode is RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095,
+                            temporalHiZ: mode is RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095,
                             lodBlend: (mode is RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09) && packed.IsQuantized,
-                            useWind: (mode is RenderMode.Glor093 or RenderMode.Glor094) && packed.IsQuantized,
-                            switchAfterLodBand: mode is RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094,
-                            shadowRangeScales: mode is RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 ? sharedShadowScales ?? GetShadowRangeScales(source, sourceCells) : null);
+                            useWind: (mode is RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095) && packed.IsQuantized,
+                            switchAfterLodBand: mode is RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095,
+                            shadowRangeScales: mode is RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095 ? sharedShadowScales ?? GetShadowRangeScales(source, sourceCells) : null);
                         if (indirect != null)
                         {
                             if (packed.IsQuantized)
@@ -607,8 +612,8 @@ namespace Glor
             if (data == null || species == null || species.Length == 0 || !SystemInfo.supportsInstancing ||
                 (camera.cullingMask & (1 << gameObject.layer)) == 0)
                 return;
-            RenderMode mode = Mode;
-            if (mode == RenderMode.Glor094 && Application.isPlaying && gameObject.activeInHierarchy)
+            RenderMode mode = isStreamingTile ? RenderMode.Glor094 : Mode;
+            if (!isStreamingTile && StreamingMode && Application.isPlaying)
             {
                 if (streaming == null)
                     TryGetComponent(out streaming);
@@ -616,7 +621,8 @@ namespace Glor
                 {
                     if (loadedMode.HasValue)
                         Release();
-                    pointCount = data.GetData<int>()[2];
+                    if (pointCount == 0)
+                        pointCount = data.GetData<int>()[2];
                     ActiveMode = mode;
                     streaming.Submit(camera);
                     HiZActive = streaming.AnyHiZActive;
@@ -637,7 +643,7 @@ namespace Glor
             {
                 HiZPyramid pyramid = null;
                 Matrix4x4 hiZLocalToClip = default;
-                if ((ActiveMode is RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094) && hiZOccluders != null &&
+                if ((ActiveMode is RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095) && hiZOccluders != null &&
                     hiZOccluders.TryBuild(camera, out pyramid, out Matrix4x4 viewProjection))
                 {
                     HiZActive = true;
