@@ -27,7 +27,7 @@ namespace Glor.Editor
             {
                 RenderMode.Unity, RenderMode.Glor01, RenderMode.Glor02, RenderMode.Glor03, RenderMode.Glor031,
                 RenderMode.Glor04, RenderMode.Glor05, RenderMode.Glor06, RenderMode.Glor061, RenderMode.Glor062,
-                RenderMode.Glor063, RenderMode.Glor064, RenderMode.Glor065, RenderMode.Glor066, RenderMode.Glor067, RenderMode.Glor07, RenderMode.Glor071, RenderMode.Glor073, RenderMode.Glor074, RenderMode.Glor075, RenderMode.Glor08, RenderMode.Glor081, RenderMode.Glor082, RenderMode.Glor083, RenderMode.Glor084, RenderMode.Glor085, RenderMode.Glor09, RenderMode.Glor091, RenderMode.Glor092
+                RenderMode.Glor063, RenderMode.Glor064, RenderMode.Glor065, RenderMode.Glor066, RenderMode.Glor067, RenderMode.Glor07, RenderMode.Glor071, RenderMode.Glor073, RenderMode.Glor074, RenderMode.Glor075, RenderMode.Glor08, RenderMode.Glor081, RenderMode.Glor082, RenderMode.Glor083, RenderMode.Glor084, RenderMode.Glor085, RenderMode.Glor09, RenderMode.Glor091, RenderMode.Glor092, RenderMode.Glor093
             };
             var vegetation = new PopupField<RenderMode>(modes, VegetationField.Mode, ModeLabel, ModeLabel)
             {
@@ -86,6 +86,7 @@ namespace Glor.Editor
             RenderMode.Glor09 => "GLOR 0.9 (static objects)",
             RenderMode.Glor091 => "GLOR 0.9.1 (solid LOD)",
             RenderMode.Glor092 => "GLOR 0.9.2 (long shadows)",
+            RenderMode.Glor093 => "GLOR 0.9.3 (GPU wind)",
             _ => "Unity"
         };
 

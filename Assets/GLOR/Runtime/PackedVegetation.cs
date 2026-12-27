@@ -39,7 +39,10 @@ namespace Glor
         private static readonly int WorldToFieldId = Shader.PropertyToID("_GlorWorldToField");
 
         private readonly GraphicsBuffer buffer;
+        private static readonly int WindId = Shader.PropertyToID("_GlorWind");
+        private static readonly int WindTimeId = Shader.PropertyToID("_GlorWindTime");
         private readonly Material[] materials;
+        private Vector4[] windBySpecies;
         private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
 
         internal bool IsQuantized => buffer.stride == QuantizedStride;
@@ -52,7 +55,7 @@ namespace Glor
         }
 
         internal static PackedVegetation Create(NativeArray<int> words, VegetationField.Species[] species,
-            VegetationField.Cell[] cells = null, QuantizedInstance[] prepared = null, bool lodBlend = false)
+            VegetationField.Cell[] cells = null, QuantizedInstance[] prepared = null, bool lodBlend = false, bool useWind = false)
         {
             if (SystemInfo.graphicsShaderLevel < 45)
             {
@@ -101,6 +104,8 @@ namespace Glor
                     result.properties.SetBuffer(InstancesId, result.buffer);
                     result.properties.SetBuffer(VisibleInstancesId, result.buffer);
                 }
+                if (useWind && useQuantized && Array.Exists(species, type => WindBend(type) > 0f))
+                    result.windBySpecies = new Vector4[species.Length];
                 for (int i = 0; i < species.Length; i++)
                 {
                     if (shaders[i] == null)
@@ -116,6 +121,9 @@ namespace Glor
                     };
                     if (useQuantized)
                         result.materials[i].EnableKeyword("GLOR_QUANTIZED_INSTANCES");
+                    float bend = result.windBySpecies != null ? WindBend(species[i]) : 0f;
+                    if (bend > 0f)
+                        result.windBySpecies[i] = new Vector4(bend, WindBase(species[i]), 0f, 0f);
                     if (useQuantized && lodBlend && CanBlendLod(species[i]))
                         result.materials[i].EnableKeyword("GLOR_LOD_CROSSFADE");
                 }
@@ -194,6 +202,25 @@ namespace Glor
             type.nearMesh != null && type.farMesh != null && type.nearMesh != type.farMesh &&
             type.material != null && !float.IsNaN(type.lodDistance) && !float.IsInfinity(type.lodDistance) && type.lodDistance > 0f;
 
+        private static float WindBend(VegetationField.Species type) =>
+            type.material != null && type.nearMesh != null && float.IsFinite(type.windBend)
+                ? Mathf.Clamp(type.windBend, 0f, .2f) : 0f;
+
+        private static float WindBase(VegetationField.Species type) => type.nearMesh.bounds.min.y;
+
+        internal static float WindPadding(VegetationField.Species type)
+        {
+            float bend = WindBend(type);
+            if (bend <= 0f)
+                return 0f;
+            float pivot = WindBase(type);
+            Bounds near = type.nearMesh.bounds;
+            Bounds far = type.farMesh != null ? type.farMesh.bounds : near;
+            float reach = Mathf.Max(Mathf.Max(near.max.y, far.max.y) - pivot, pivot - Mathf.Min(near.min.y, far.min.y));
+            // Use the largest scale the packed format can represent.
+            return reach * bend * (255f / 64f);
+        }
+
         internal void BindLodAmounts(GraphicsBuffer amounts) => properties.SetBuffer(LodAmountsId, amounts);
 
         internal void BindInstanceCells(GraphicsBuffer cells) => properties.SetBuffer(InstanceCellsId, cells);
@@ -202,6 +229,14 @@ namespace Glor
         {
             properties.SetMatrix(FieldToWorldId, fieldToWorld);
             properties.SetMatrix(WorldToFieldId, worldToField);
+            if (windBySpecies != null)
+            {
+                const double angularSpeed = 1.7;
+                double clock = Time.timeAsDouble;
+                float now = (float)((clock * angularSpeed) % (2 * Math.PI));
+                float previous = (float)(((clock - Time.deltaTime) * angularSpeed) % (2 * Math.PI));
+                properties.SetVector(WindTimeId, new Vector4(now, previous, 0f, 0f));
+            }
         }
 
         internal void Draw(RenderParams parameters, Mesh mesh, int species, int first, int count)
@@ -219,6 +254,8 @@ namespace Glor
             properties.SetInt(UseVisibleInstancesId, compact ? 2 : 1);
             properties.SetBuffer(VisibleInstancesId, visible);
             properties.SetFloat(LodRoleId, lodRole);
+            if (windBySpecies != null)
+                properties.SetVector(WindId, windBySpecies[species]);
             parameters.material = materials[species];
             parameters.matProps = properties;
             Graphics.RenderMeshIndirect(parameters, mesh, commands, 1, command);

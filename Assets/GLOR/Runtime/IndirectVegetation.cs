@@ -45,6 +45,7 @@ namespace Glor
             public uint capacity;
             public uint meshFlags;
             public float shadowRangeScale;
+            public float windPadding;
         }
 
         private sealed class CameraBuffers : IDisposable
@@ -245,7 +246,7 @@ namespace Glor
 
         private IndirectVegetation(ComputeShader source, VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, bool switchAfterLodBand, float[] shadowRangeScales)
+            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, bool useWind, bool switchAfterLodBand, float[] shadowRangeScales)
         {
             this.temporalHiZ = temporalHiZ;
             bool groupCulling = groupSize != 0;
@@ -288,6 +289,7 @@ namespace Glor
             commands = new Args[species.Length * SlotsPerSpecies];
             meshes = new Mesh[commands.Length];
             starts = new int[commands.Length];
+            float maxWindPadding = 0f;
             for (int i = 0; i < species.Length; i++)
             {
                 var type = species[i];
@@ -312,6 +314,8 @@ namespace Glor
                     flags |= 8u;
                 info.meshFlags = flags;
                 info.shadowRangeScale = shadowRangeScales?[i] ?? 1f;
+                info.windPadding = useWind ? PackedVegetation.WindPadding(type) : 0f;
+                maxWindPadding = Mathf.Max(maxWindPadding, info.windPadding);
                 gpuSpecies[i] = info;
 
                 for (int slot = 0; slot < SlotsPerSpecies; slot++)
@@ -333,6 +337,7 @@ namespace Glor
                 }
             }
 
+            fieldBounds.Expand(new Vector3(2f * maxWindPadding, 0f, 2f * maxWindPadding));
             minimumViewDistance = shortestDistance;
             if (candidateCells != null && (mode is VegetationField.RenderMode.Glor062 or VegetationField.RenderMode.Glor063 ||
                 useAdaptiveCapacity))
@@ -379,7 +384,7 @@ namespace Glor
                         : (smallGroups ? "CountSmallGroupsHiZ" : "CountGroupedCellsHiZ"));
                     var radii = new float[species.Length];
                     for (int i = 0; i < species.Length; i++)
-                        radii[i] = Mathf.Max(MeshRadius(species[i].nearMesh), MeshRadius(species[i].farMesh)) * (255f / 64f) + 0.02f;
+                        radii[i] = Mathf.Max(MeshRadius(species[i].nearMesh), MeshRadius(species[i].farMesh)) * (255f / 64f) + 0.02f + gpuSpecies[i].windPadding;
                     hiZRadii = new GraphicsBuffer(GraphicsBuffer.Target.Structured, radii.Length, sizeof(float));
                     hiZRadii.SetData(radii);
                 }
@@ -396,8 +401,12 @@ namespace Glor
                     }
                     for (int i = 0; i < cells.Length; i++)
                     {
-                        ref var group = ref groups[i / groupSize];
-                        group.viewDistance = Mathf.Max(group.viewDistance, gpuSpecies[cells[i].species].viewDistance);
+                        int groupIndex = i / groupSize;
+                        ref var group = ref groups[groupIndex];
+                        var type = gpuSpecies[cells[i].species];
+                        group.viewDistance = Mathf.Max(group.viewDistance, type.viewDistance);
+                        var padding = new Vector3(type.windPadding, 0f, type.windPadding);
+                        group.extents = Vector3.Max(group.extents, bounds[groupIndex].extents + padding);
                     }
                     groupBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, groups.Length, Marshal.SizeOf<GpuGroup>());
                     groupBuffer.SetData(groups);
@@ -413,7 +422,7 @@ namespace Glor
 
         internal static IndirectVegetation TryCreate(VegetationField.Cell[] cells, VegetationField.Species[] species,
             VegetationField.RenderMode mode, float range, int[] preparedTable, bool batchCulling, bool cullNonShadowDrawsBySpecies,
-            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, bool switchAfterLodBand, float[] shadowRangeScales)
+            int groupSize, Bounds[] preparedGroupBounds, bool useHiZ, bool temporalHiZ, bool lodBlend, bool useWind, bool switchAfterLodBand, float[] shadowRangeScales)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 || !SystemInfo.supportsComputeShaders ||
                 !SystemInfo.supportsIndirectArgumentsBuffer || Args.size != 20)
@@ -426,7 +435,7 @@ namespace Glor
                     return null;
             }
             ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
-            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds, useHiZ, temporalHiZ, lodBlend, switchAfterLodBand, shadowRangeScales);
+            return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds, useHiZ, temporalHiZ, lodBlend, useWind, switchAfterLodBand, shadowRangeScales);
         }
 
         private int IndexCapacity => compact ? capacity / SlotsPerSpecies : capacity;

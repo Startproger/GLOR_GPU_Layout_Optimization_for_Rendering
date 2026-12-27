@@ -32,6 +32,7 @@ struct GlorSpecies
     uint capacity;
     uint meshFlags;
     float shadowRangeScale;
+    float windPadding;
 };
 
 struct GlorGroup
@@ -95,12 +96,13 @@ uint VisibleCount(GlorCell cell, GlorSpecies species, out uint slot, out float d
     precise float limitSquared = limit * limit;
     if (limit <= 0.0 || distanceSquared > limitSquared)
         return 0u;
+    float3 frustumExtents = cell.extents + float3(species.windPadding, 0.0, species.windPadding);
 
     [unroll]
     for (uint plane = 0u; plane < 6u; plane++)
     {
         float4 p = _Frustum[plane];
-        if (dot(p.xyz, cell.center) + dot(abs(p.xyz), cell.extents) + p.w < 0.0)
+        if (dot(p.xyz, cell.center) + dot(abs(p.xyz), frustumExtents) + p.w < 0.0)
             return 0u;
     }
 

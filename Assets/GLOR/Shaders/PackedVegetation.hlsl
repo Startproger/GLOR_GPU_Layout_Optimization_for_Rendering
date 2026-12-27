@@ -12,6 +12,10 @@ float4x4 _GlorFieldToWorld;
 float4x4 _GlorWorldToField;
 static float4x4 glorObjectToWorld;
 static float4x4 glorWorldToObject;
+static float4x4 glorPreviousObjectToWorld;
+static float4x4 glorPreviousWorldToObject;
+float2 _GlorWind;
+float2 _GlorWindTime;
 
 #if defined(GLOR_LOD_CROSSFADE)
     StructuredBuffer<float> _GlorLodAmounts;
@@ -38,6 +42,20 @@ static float4x4 glorWorldToObject;
         }
     #endif
 #endif
+
+void GlorBendAroundBase(inout float4x4 toField, inout float4x4 fromField, float2 bend, float baseY)
+{
+    toField[0] += bend.x * toField[1];
+    toField[2] += bend.y * toField[1];
+    toField[0].w -= bend.x * baseY;
+    toField[2].w -= bend.y * baseY;
+
+    float4 shear = mul(fromField, float4(-bend.x, 0.0, -bend.y, 0.0));
+    fromField[0].y += shear.x;
+    fromField[2].y += shear.z;
+    fromField[0].w -= shear.x * baseY;
+    fromField[2].w -= shear.z * baseY;
+}
 
 void GlorSetup()
 {
@@ -81,6 +99,23 @@ void GlorSetup()
 
     glorObjectToWorld = mul(_GlorFieldToWorld, instanceToField);
     glorWorldToObject = mul(fieldToInstance, _GlorWorldToField);
+    glorPreviousObjectToWorld = glorObjectToWorld;
+    glorPreviousWorldToObject = glorWorldToObject;
+    if (_GlorWind.x > 0.0)
+    {
+        const float2 windDirection = float2(0.8, 0.6);
+        float phase = dot(p.xz, float2(0.17, 0.11));
+        float2 sway = sin(_GlorWindTime + phase) * _GlorWind.x;
+        float baseY = p.y + scale * _GlorWind.y;
+        float4x4 previousToField = instanceToField;
+        float4x4 previousFromField = fieldToInstance;
+        GlorBendAroundBase(instanceToField, fieldToInstance, windDirection * sway.x, baseY);
+        GlorBendAroundBase(previousToField, previousFromField, windDirection * sway.y, baseY);
+        glorObjectToWorld = mul(_GlorFieldToWorld, instanceToField);
+        glorWorldToObject = mul(fieldToInstance, _GlorWorldToField);
+        glorPreviousObjectToWorld = mul(_GlorFieldToWorld, previousToField);
+        glorPreviousWorldToObject = mul(previousFromField, _GlorWorldToField);
+    }
 }
 
 #undef UNITY_MATRIX_M
@@ -90,13 +125,13 @@ void GlorSetup()
 #if defined(GLOR_HDRP)
     #define UNITY_MATRIX_M ApplyCameraTranslationToMatrix(glorObjectToWorld)
     #define UNITY_MATRIX_I_M ApplyCameraTranslationToInverseMatrix(glorWorldToObject)
-    #define UNITY_PREV_MATRIX_M ApplyCameraTranslationToMatrix(glorObjectToWorld)
-    #define UNITY_PREV_MATRIX_I_M ApplyCameraTranslationToInverseMatrix(glorWorldToObject)
+    #define UNITY_PREV_MATRIX_M ApplyCameraTranslationToMatrix(glorPreviousObjectToWorld)
+    #define UNITY_PREV_MATRIX_I_M ApplyCameraTranslationToInverseMatrix(glorPreviousWorldToObject)
 #else
     #define UNITY_MATRIX_M glorObjectToWorld
     #define UNITY_MATRIX_I_M glorWorldToObject
-    #define UNITY_PREV_MATRIX_M glorObjectToWorld
-    #define UNITY_PREV_MATRIX_I_M glorWorldToObject
+    #define UNITY_PREV_MATRIX_M glorPreviousObjectToWorld
+    #define UNITY_PREV_MATRIX_I_M glorPreviousWorldToObject
 #endif
 
 #endif
