@@ -9,3 +9,5 @@ This repository contains GLOR source code. Time Ghost assets, generated scenes a
 Keep the camera route, resolution, vegetation selection, and shadow settings fixed when testing layout variants within a pipeline. Record GPU time and memory along with any layout update costs.
 
 For GLOR 0.9.2, add the **Pandazole Long Shadows** component to the scene object with the Vegetation Field. Set the shadow distances for URP, HDRP and GLOR in its Inspector, then select **GLOR 0.9.2 (long shadows)**. The settings apply in Play mode and in a Player build.
+
+To try GLOR 0.9.4, select a Vegetation Field in a saved scene, run **Tools → GLOR → Bake streaming tiles for selected field**, save, and choose **GLOR 0.9.4 (streaming)** in Play mode. Bake again after editing the vegetation data.
