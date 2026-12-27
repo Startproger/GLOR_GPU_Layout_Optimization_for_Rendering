@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace Glor.Editor
 {
-    internal static class VegetationTileBaker
+    public static class VegetationTileBaker
     {
         private const int TileSize = 512;
         private const int HeaderSize = 9;
@@ -26,7 +26,7 @@ namespace Glor.Editor
             Bake(field, "Assets/GLOR/Generated/Streaming/Resources/", $"GLOR/FieldTiles/{id}");
         }
 
-        internal static VegetationStreaming Bake(VegetationField field, string outputRoot, string resourcePrefix)
+        public static VegetationStreaming Bake(VegetationField field, string outputRoot, string resourcePrefix)
         {
             var component = field.GetComponent<VegetationStreaming>() ?? field.gameObject.AddComponent<VegetationStreaming>();
             var words = field.Data.GetData<int>();

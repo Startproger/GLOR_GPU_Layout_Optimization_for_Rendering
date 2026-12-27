@@ -7,13 +7,13 @@ using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 
 namespace Glor.Editor
 {
-    internal static class PackedShaderGenerator
+    public static class PackedShaderGenerator
     {
         private const string Output = "Assets/GLOR/Generated/Resources/GLOR/";
         private const string Urp = "com.unity.render-pipelines.universal";
         private const string Hdrp = "com.unity.render-pipelines.high-definition";
         private const string SpaceTransforms = "Packages/com.unity.render-pipelines.core/ShaderLibrary/SpaceTransforms.hlsl";
-        private const string PackedInclude = "#include \"Assets/GLOR/Shaders/PackedVegetation.hlsl\"";
+        private const string PackedInclude = "#include \"Packages/com.startproger.glor/Shaders/PackedVegetation.hlsl\"";
         private const string Procedural = " procedural:GlorSetup";
         private const string QuantizedVariant = "#pragma multi_compile_local _ GLOR_QUANTIZED_INSTANCES";
         private const string LodVariant = "#pragma multi_compile_local_fragment _ GLOR_LOD_CROSSFADE";

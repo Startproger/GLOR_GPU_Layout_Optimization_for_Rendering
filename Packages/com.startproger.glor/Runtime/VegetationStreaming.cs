@@ -60,7 +60,7 @@ namespace Glor
             viewDistance = owner.StreamingDistance;
             // Keep the single indirect renderer when every tile can contribute.
             // A small exit margin avoids switching layouts at the tile boundary.
-            wholeField = VegetationField.Mode == VegetationField.RenderMode.Glor095 &&
+            wholeField = (VegetationField.Mode is VegetationField.RenderMode.Glor095 or VegetationField.RenderMode.Glor10) &&
                 CoversAllTiles(viewDistance + (wholeField ? Mathf.Min(64f, preloadMargin) : 0f));
             if (wholeField)
             {

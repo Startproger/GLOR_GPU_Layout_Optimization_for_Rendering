@@ -1,0 +1,7 @@
+{
+  "name": "Glor.Editor",
+  "rootNamespace": "Glor.Editor",
+  "includePlatforms": ["Editor"],
+  "references": ["Glor.Runtime", "Unity.Collections", "Unity.RenderPipelines.Core.Runtime"],
+  "autoReferenced": true
+}

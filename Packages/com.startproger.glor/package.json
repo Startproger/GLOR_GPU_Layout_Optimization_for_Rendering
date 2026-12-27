@@ -1,0 +1,18 @@
+{
+  "name": "com.startproger.glor",
+  "version": "1.0.0",
+  "displayName": "GLOR",
+  "description": "GPU-driven rendering and streaming for Unity vegetation and static props.",
+  "unity": "6000.6",
+  "dependencies": {
+    "com.unity.render-pipelines.universal": "17.6.0",
+    "com.unity.render-pipelines.high-definition": "17.6.0",
+    "com.unity.burst": "2.0.0",
+    "com.unity.collections": "6.6.0"
+  },
+  "author": {
+    "name": "Startproger",
+    "url": "https://github.com/Startproger/GLOR_GPU_Layout_Optimization_for_Rendering"
+  },
+  "keywords": ["rendering", "instancing", "vegetation", "streaming"]
+}

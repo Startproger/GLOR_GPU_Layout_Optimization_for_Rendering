@@ -25,7 +25,7 @@ namespace Glor
 
         private void Update()
         {
-            var pipeline = VegetationField.Mode is VegetationField.RenderMode.Glor092 or VegetationField.RenderMode.Glor093 or VegetationField.RenderMode.Glor094 or VegetationField.RenderMode.Glor095
+            var pipeline = VegetationField.Mode is VegetationField.RenderMode.Glor092 or VegetationField.RenderMode.Glor093 or VegetationField.RenderMode.Glor094 or VegetationField.RenderMode.Glor095 or VegetationField.RenderMode.Glor10
                 ? GraphicsSettings.currentRenderPipeline : null;
             var urp = pipeline as UniversalRenderPipelineAsset;
             if (activeUrp != urp)
