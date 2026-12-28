@@ -1,6 +1,8 @@
-# GLOR 1.0
+# GLOR 1.1
 
 GLOR renders vegetation and repeated static meshes with GPU instancing. The 1.0 release uses the same rendering and adaptive vegetation streaming as 0.9.5.
+
+Launch a Windows DX12 Player with `-glor11` to enable 8/12-byte vegetation transforms. The compact path validates a 2 mm local position error limit per cell and includes its cell address table in the buffer size. Launch with `-glor10` to select the 12-byte control.
 
 ## Install
 

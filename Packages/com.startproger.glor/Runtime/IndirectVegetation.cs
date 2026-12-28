@@ -434,7 +434,7 @@ namespace Glor
                     type.farMesh != null && type.farMesh.subMeshCount == 0)
                     return null;
             }
-            ComputeShader source = Resources.Load<ComputeShader>("GLOR/VegetationCull");
+            ComputeShader source = GlorResourceCatalog.VegetationCull;
             return source == null ? null : new IndirectVegetation(source, cells, species, mode, range, preparedTable, batchCulling, cullNonShadowDrawsBySpecies, groupSize, preparedGroupBounds, useHiZ, temporalHiZ, lodBlend, useWind, switchAfterLodBand, shadowRangeScales);
         }
 
@@ -616,6 +616,7 @@ namespace Glor
                 shader.SetFloat(RangeId, range);
                 shader.SetFloat(DensityId, Mathf.Clamp01(density));
                 shader.SetFloat(ShadowDistanceId, shadowDistance * shadowDistance);
+                shader.SetInt("_CompactTransforms", packed.UsesCompactTransforms ? 1 : 0);
 #if UNITY_EDITOR
                 // Switching pipelines can reimport the compute shader and clear its bindings.
                 BindFieldBuffers();
@@ -755,6 +756,7 @@ namespace Glor
             batch.SetComputeFloatParam(shader, RangeId, range);
             batch.SetComputeFloatParam(shader, DensityId, Mathf.Clamp01(density));
             batch.SetComputeFloatParam(shader, ShadowDistanceId, shadowDistance * shadowDistance);
+            batch.SetComputeIntParam(shader, "_CompactTransforms", 0);
             batch.SetComputeIntParam(shader, CommandCountId, commands.Length);
             batch.SetComputeBufferParam(shader, reset, CommandsId, buffers.Commands);
             batch.DispatchCompute(shader, reset, Groups(commands.Length), 1, 1);

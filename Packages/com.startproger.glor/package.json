@@ -1,6 +1,6 @@
 {
   "name": "com.startproger.glor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "GLOR",
   "description": "GPU-driven rendering and streaming for Unity vegetation and static props.",
   "unity": "6000.6",

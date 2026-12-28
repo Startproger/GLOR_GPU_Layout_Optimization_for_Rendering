@@ -61,6 +61,7 @@ StructuredBuffer<GlorSpecies> _Species;
 StructuredBuffer<uint> _CandidateCells;
 RWByteAddressBuffer _Commands;
 RWStructuredBuffer<uint> _Visible;
+uint _CompactTransforms;
 RWStructuredBuffer<uint3> _Reservations;
 float4 _Frustum[6];
 float3 _Eye;
@@ -364,7 +365,7 @@ void WriteCell(uint workIndex, uint cellIndex, bool lodBlend)
         return;
 
     uint destination = _Visible[reservation.x] + reservation.y;
-    uint first = _Cells[cellIndex].first;
+    uint first = _CompactTransforms != 0u ? cellIndex << 14u : _Cells[cellIndex].first;
     for (uint i = 0u; i < reservation.z; i++)
         _Visible[destination + i] = first + i;
     if (lodBlend && _LodAmounts[workIndex] > 0.0 && _LodAmounts[workIndex] < 1.0)

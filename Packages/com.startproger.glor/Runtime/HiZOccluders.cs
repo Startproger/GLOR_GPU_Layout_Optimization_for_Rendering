@@ -100,7 +100,7 @@ namespace Glor
                 return false;
             if (material == null)
             {
-                var shader = Resources.Load<Shader>("GLOR/HiZOccluderDepth");
+                var shader = GlorResourceCatalog.HiZOccluderDepth;
                 if (shader == null || !shader.isSupported)
                     return false;
 
@@ -130,7 +130,7 @@ namespace Glor
                 return true;
 
             ReleaseDepth();
-            var reduction = Resources.Load<ComputeShader>("GLOR/HiZPyramid");
+            var reduction = GlorResourceCatalog.HiZPyramid;
             if (reduction == null)
                 return false;
 

@@ -15,7 +15,7 @@ namespace Glor.Editor
         private const string SpaceTransforms = "Packages/com.unity.render-pipelines.core/ShaderLibrary/SpaceTransforms.hlsl";
         private const string PackedInclude = "#include \"Packages/com.startproger.glor/Shaders/PackedVegetation.hlsl\"";
         private const string Procedural = " procedural:GlorSetup";
-        private const string QuantizedVariant = "#pragma multi_compile_local _ GLOR_QUANTIZED_INSTANCES";
+        private const string QuantizedVariant = "#pragma multi_compile_local _ GLOR_QUANTIZED_INSTANCES GLOR_COMPACT_TRANSFORMS";
         private const string LodVariant = "#pragma multi_compile_local_fragment _ GLOR_LOD_CROSSFADE";
 
         [InitializeOnLoadMethod]
@@ -64,6 +64,31 @@ namespace Glor.Editor
                 Write("PackedHdrpLit.shader", hdrpLit);
             if (changed)
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+            EnsureRuntimeResources();
+        }
+
+        private static void EnsureRuntimeResources()
+        {
+            const string packageResources = "Packages/com.startproger.glor/Resources/GLOR/";
+            const string catalogPath = Output + "RuntimeResources.asset";
+            var cull = AssetDatabase.LoadAssetAtPath<ComputeShader>(packageResources + "VegetationCull.compute");
+            var pyramid = AssetDatabase.LoadAssetAtPath<ComputeShader>(packageResources + "HiZPyramid.compute");
+            var depth = AssetDatabase.LoadAssetAtPath<Shader>(packageResources + "HiZOccluderDepth.shader");
+            if (cull == null || pyramid == null || depth == null)
+                throw new InvalidOperationException("GLOR package shaders could not be loaded.");
+
+            var catalog = AssetDatabase.LoadAssetAtPath<GlorResourceCatalog>(catalogPath);
+            if (catalog == null)
+            {
+                catalog = ScriptableObject.CreateInstance<GlorResourceCatalog>();
+                AssetDatabase.CreateAsset(catalog, catalogPath);
+            }
+            var data = new SerializedObject(catalog);
+            data.FindProperty("vegetationCull").objectReferenceValue = cull;
+            data.FindProperty("hiZPyramid").objectReferenceValue = pyramid;
+            data.FindProperty("hiZOccluderDepth").objectReferenceValue = depth;
+            if (data.ApplyModifiedPropertiesWithoutUndo())
+                AssetDatabase.SaveAssetIfDirty(catalog);
         }
 
         private static string Include(string path) => $"#include \"{path}\"";

@@ -97,6 +97,8 @@ namespace Glor
         internal float? ShadowDistanceOverride { get; set; }
         public float EffectiveShadowDistance => ShadowDistanceOverride ?? shadowDistance;
         public static RenderMode Mode { get; set; } = CommandLineMode();
+        public static bool CompactTransformsEnabled { get; } =
+            Array.Exists(Environment.GetCommandLineArgs(), arg => string.Equals(arg, "-glor11", StringComparison.OrdinalIgnoreCase));
         public static bool UsePackedRendering
         {
             get => Mode != RenderMode.Unity;
@@ -411,12 +413,15 @@ namespace Glor
                 var prepared = (mode is RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095 or RenderMode.Glor10) ? GetPreparedInstances(words) : null;
                 var sourceCells = cells;
                 var order = prepared?.cellOrder ?? GetSpatialOrder(sourceCells);
-                using NativeArray<int> sorted = SortSpatially(source, sourceCells, order, prepared == null, out Cell[] sortedCells);
+                bool compactTransforms = mode == RenderMode.Glor10 && CompactTransformsEnabled;
+                using NativeArray<int> sorted = SortSpatially(source, sourceCells, order,
+                    prepared == null || compactTransforms, out Cell[] sortedCells);
                 SpatialSortMilliseconds = timer.Elapsed.TotalMilliseconds;
                 bool useQuantized = mode is RenderMode.Glor07 or RenderMode.Glor071 or RenderMode.Glor073 or RenderMode.Glor074 or RenderMode.Glor075 or RenderMode.Glor08 or RenderMode.Glor081 or RenderMode.Glor082 or RenderMode.Glor083 or RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09 or RenderMode.Glor091 or RenderMode.Glor092 or RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095 or RenderMode.Glor10;
                 packed = PackedVegetation.Create(sorted, species, useQuantized ? sortedCells : null, prepared?.instances,
                     lodBlend: mode is RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09,
-                    useWind: mode is RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095 or RenderMode.Glor10);
+                    useWind: mode is RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095 or RenderMode.Glor10,
+                    compactTransforms: compactTransforms);
                 if (packed != null)
                 {
                     cells = sortedCells;

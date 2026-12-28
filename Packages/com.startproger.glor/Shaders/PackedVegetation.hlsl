@@ -64,7 +64,9 @@ void GlorSetup()
         index = _GlorVisibleInstances[_GlorFirstInstance] + unity_InstanceID;
     if (_GlorUseVisibleInstances != 0)
         index = _GlorVisibleInstances[index];
-    #if defined(GLOR_QUANTIZED_INSTANCES)
+    #if defined(GLOR_COMPACT_TRANSFORMS)
+        GlorInstance instance = GlorDecodeCompactInstance(index);
+    #elif defined(GLOR_QUANTIZED_INSTANCES)
         GlorInstance instance = GlorDecodeInstance(index);
     #else
         GlorInstance instance = _GlorInstances[index];

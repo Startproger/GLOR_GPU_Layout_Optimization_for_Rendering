@@ -29,6 +29,7 @@ namespace Glor
 
         private static readonly int InstancesId = Shader.PropertyToID("_GlorInstances");
         private static readonly int QuantizedInstancesId = Shader.PropertyToID("_GlorQuantizedInstances");
+        private static readonly int CompactRecordsId = Shader.PropertyToID("_GlorCompactRecords");
         private static readonly int InstanceCellsId = Shader.PropertyToID("_GlorInstanceCells");
         private static readonly int LodAmountsId = Shader.PropertyToID("_GlorLodAmounts");
         private static readonly int LodRoleId = Shader.PropertyToID("_GlorLodRole");
@@ -45,17 +46,21 @@ namespace Glor
         private Vector4[] windBySpecies;
         private readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
 
-        internal bool IsQuantized => buffer.stride == QuantizedStride;
+        internal bool UsesCompactTransforms { get; }
+        internal bool IsQuantized => UsesCompactTransforms || buffer.stride == QuantizedStride;
         internal long BufferBytes => (long)buffer.count * buffer.stride;
 
-        private PackedVegetation(int count, int speciesCount, int stride)
+        private PackedVegetation(int count, int speciesCount, int stride, bool compactTransforms)
         {
             materials = new Material[speciesCount];
-            buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, count, stride);
+            UsesCompactTransforms = compactTransforms;
+            buffer = new GraphicsBuffer(compactTransforms ? GraphicsBuffer.Target.Raw : GraphicsBuffer.Target.Structured,
+                count, stride);
         }
 
         internal static PackedVegetation Create(NativeArray<int> words, VegetationField.Species[] species,
-            VegetationField.Cell[] cells = null, QuantizedInstance[] prepared = null, bool lodBlend = false, bool useWind = false)
+            VegetationField.Cell[] cells = null, QuantizedInstance[] prepared = null, bool lodBlend = false,
+            bool useWind = false, bool compactTransforms = false)
         {
             if (SystemInfo.graphicsShaderLevel < 45)
             {
@@ -83,14 +88,21 @@ namespace Glor
                 }
             }
 
-            var instances = prepared == null ? words.Reinterpret<Instance>(sizeof(int)) : default;
-            using var quantized = prepared == null ? PackPositions(instances, cells) : default;
-            bool useQuantized = prepared != null || quantized.IsCreated;
-            var result = new PackedVegetation(prepared?.Length ?? instances.Length, species.Length,
-                useQuantized ? QuantizedStride : Stride);
+            var instances = prepared == null || compactTransforms ? words.Reinterpret<Instance>(sizeof(int)) : default;
+            using var compact = compactTransforms ? PackCompactPositions(instances, cells, prepared) : default;
+            bool useCompact = compact.IsCreated;
+            using var quantized = !useCompact && prepared == null ? PackPositions(instances, cells) : default;
+            bool useQuantized = useCompact || prepared != null || quantized.IsCreated;
+            var result = new PackedVegetation(useCompact ? compact.Length : prepared?.Length ?? instances.Length,
+                species.Length, useCompact ? sizeof(uint) : useQuantized ? QuantizedStride : Stride, useCompact);
             try
             {
-                if (useQuantized)
+                if (useCompact)
+                {
+                    result.buffer.SetData(compact);
+                    result.properties.SetBuffer(CompactRecordsId, result.buffer);
+                }
+                else if (useQuantized)
                 {
                     if (prepared != null)
                         result.buffer.SetData(prepared);
@@ -119,7 +131,9 @@ namespace Glor
                         enableInstancing = true,
                         hideFlags = HideFlags.HideAndDontSave
                     };
-                    if (useQuantized)
+                    if (useCompact)
+                        result.materials[i].EnableKeyword("GLOR_COMPACT_TRANSFORMS");
+                    else if (useQuantized)
                         result.materials[i].EnableKeyword("GLOR_QUANTIZED_INSTANCES");
                     float bend = result.windBySpecies != null ? WindBend(species[i]) : 0f;
                     if (bend > 0f)
@@ -133,6 +147,85 @@ namespace Glor
             {
                 result.Dispose();
                 throw;
+            }
+        }
+
+        private static NativeArray<uint> PackCompactPositions(NativeArray<Instance> instances,
+            VegetationField.Cell[] cells, QuantizedInstance[] prepared)
+        {
+            // The indirect draw passes the cell and local index as a single uint.
+            if (cells == null || cells.Length > 1 << 18 || instances.Length == 0)
+                return default;
+
+            var narrow = new bool[cells.Length];
+            long wordCount = cells.Length;
+            for (int i = 0; i < cells.Length; i++)
+            {
+                var cell = cells[i];
+                if (cell.count > 1 << 14)
+                    return default;
+                bool fits = true;
+                for (int j = cell.first; j < cell.first + cell.count; j++)
+                {
+                    if (!TryEncodePosition(instances[j].position, cell.bounds, 16383u, 4095u, 16383u,
+                            out _, out _, out _))
+                    {
+                        fits = false;
+                        break;
+                    }
+                }
+                narrow[i] = fits;
+                wordCount += (long)cell.count * (fits ? 2 : 3);
+            }
+            if (wordCount >= (long)instances.Length * 3 || wordCount > int.MaxValue / sizeof(uint))
+                return default;
+
+            var packed = new NativeArray<uint>((int)wordCount, Allocator.Persistent,
+                NativeArrayOptions.UninitializedMemory);
+            bool complete = false;
+            try
+            {
+                int cursor = cells.Length;
+                for (int i = 0; i < cells.Length; i++)
+                {
+                    var cell = cells[i];
+                    packed[i] = (uint)cursor | (narrow[i] ? 0u : 0x80000000u);
+                    for (int j = cell.first; j < cell.first + cell.count; j++)
+                    {
+                        var instance = instances[j];
+                        uint attributes = instance.scaleAndYaw & 0xFFFFFFu;
+                        if (narrow[i])
+                        {
+                            TryEncodePosition(instance.position, cell.bounds, 16383u, 4095u, 16383u,
+                                out uint x, out uint y, out uint z);
+                            packed[cursor++] = x | (y << 14) | (z << 26);
+                            packed[cursor++] = (z >> 6) | (attributes << 8);
+                        }
+                        else
+                        {
+                            QuantizedInstance full;
+                            if (prepared != null)
+                                full = prepared[j];
+                            else
+                            {
+                                if (!TryEncodePosition(instance.position, cell.bounds,
+                                        CoordinateMask, CoordinateMask, CoordinateMask, out uint x, out uint y, out uint z))
+                                    return default;
+                                full = MakeQuantizedInstance(x, y, z, attributes, i);
+                            }
+                            packed[cursor++] = full.xy;
+                            packed[cursor++] = full.yzAttributes;
+                            packed[cursor++] = full.attributesCell;
+                        }
+                    }
+                }
+                complete = true;
+                return packed;
+            }
+            finally
+            {
+                if (!complete)
+                    packed.Dispose();
             }
         }
 
@@ -158,27 +251,16 @@ namespace Glor
                 for (int i = 0; i < cells.Length; i++)
                 {
                     var cell = cells[i];
-                    Vector3 size = cell.bounds.size;
-                    Vector3 min = cell.bounds.min;
                     for (int j = cell.first; j < cell.first + cell.count; j++)
                     {
                         var instance = instances[j];
-                        Vector3 p = instance.position;
-                        uint x = EncodeCoordinate(p.x, min.x, size.x);
-                        uint y = EncodeCoordinate(p.y, min.y, size.y);
-                        uint z = EncodeCoordinate(p.z, min.z, size.z);
-                        Vector3 decoded = min + Vector3.Scale(size, new Vector3(x, y, z) * (1f / CoordinateMask));
-                        if (!((decoded - p).sqrMagnitude <= MaximumPositionError * MaximumPositionError))
+                        if (!TryEncodePosition(instance.position, cell.bounds, CoordinateMask, CoordinateMask,
+                                CoordinateMask, out uint x, out uint y, out uint z))
                             return default;
 
                         // Three 18-bit coordinates, 24-bit scale/yaw and an 18-bit cell index.
                         uint attributes = instance.scaleAndYaw & 0xFFFFFFu;
-                        packed[j] = new QuantizedInstance
-                        {
-                            xy = x | (y << 18),
-                            yzAttributes = (y >> 14) | (z << 4) | (attributes << 22),
-                            attributesCell = (attributes >> 10) | ((uint)i << 14)
-                        };
+                        packed[j] = MakeQuantizedInstance(x, y, z, attributes, i);
                     }
                 }
                 complete = true;
@@ -191,11 +273,33 @@ namespace Glor
             }
         }
 
-        private static uint EncodeCoordinate(float coordinate, float min, float size)
+        private static QuantizedInstance MakeQuantizedInstance(uint x, uint y, uint z, uint attributes, int cell)
+        {
+            return new QuantizedInstance
+            {
+                xy = x | (y << 18),
+                yzAttributes = (y >> 14) | (z << 4) | (attributes << 22),
+                attributesCell = (attributes >> 10) | ((uint)cell << 14)
+            };
+        }
+
+        private static bool TryEncodePosition(Vector3 position, Bounds bounds, uint xMask, uint yMask,
+            uint zMask, out uint x, out uint y, out uint z)
+        {
+            Vector3 min = bounds.min;
+            Vector3 size = bounds.size;
+            x = EncodeCoordinate(position.x, min.x, size.x, xMask);
+            y = EncodeCoordinate(position.y, min.y, size.y, yMask);
+            z = EncodeCoordinate(position.z, min.z, size.z, zMask);
+            Vector3 decoded = min + Vector3.Scale(size, new Vector3(x * (1f / xMask), y * (1f / yMask), z * (1f / zMask)));
+            return (decoded - position).sqrMagnitude <= MaximumPositionError * MaximumPositionError;
+        }
+
+        private static uint EncodeCoordinate(float coordinate, float min, float size, uint mask)
         {
             if (size == 0f)
                 return 0;
-            return (uint)Mathf.RoundToInt(Mathf.Clamp01((coordinate - min) / size) * CoordinateMask);
+            return (uint)Mathf.RoundToInt(Mathf.Clamp01((coordinate - min) / size) * mask);
         }
 
         internal static bool CanBlendLod(VegetationField.Species type) =>
