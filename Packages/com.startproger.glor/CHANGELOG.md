@@ -1,6 +1,8 @@
 # Changes
 
-## 1.1.0
+## 1.1.0 (expFall)
+
+- Pandazole Waterfront showed under 1% change in average FPS in both pipelines and unchanged median process VRAM. HDRP process CPU time rose from 6.63 to 6.80 ms/frame. Keep 1.0 as the performance baseline.
 
 - Opt-in 8/12-byte vegetation transforms with a 2 mm local position error limit. Each cell retains the 12-byte encoding when it exceeds that limit.
 - The compact mode passes the cell and local instance index through the existing indirect visibility buffer.
