@@ -1,5 +1,10 @@
 # Changes
 
+## 1.2.0 (expFall)
+
+- Added optional adaptive bit widths and per-cell bounds for compact transforms.
+- A single 1,153,427-instance stress pass per pipeline reduced the transform buffer from 9,802,476 bytes in 1.1 to 9,682,976 bytes. Compared with 1.0, FPS changed from 570.7 to 563.5 in URP and 257.4 to 255.9 in HDRP. Process CPU time increased in both pipelines. The default stays at 1.0.
+
 ## 1.1.0 (expFall)
 
 - Pandazole Waterfront showed under 1% change in average FPS in both pipelines and unchanged median process VRAM. HDRP process CPU time rose from 6.63 to 6.80 ms/frame. Keep 1.0 as the performance baseline.

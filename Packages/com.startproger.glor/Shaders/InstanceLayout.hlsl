@@ -42,15 +42,45 @@ GlorInstance GlorDecodeInstance(uint index)
 #if defined(GLOR_COMPACT_TRANSFORMS)
 ByteAddressBuffer _GlorCompactRecords;
 
+uint GlorExtractCoordinate(uint2 entry, uint offset, uint width)
+{
+    uint mask = (1u << width) - 1u;
+    if (offset >= 32u)
+        return (entry.y >> (offset - 32u)) & mask;
+    uint value = entry.x >> offset;
+    if (offset + width > 32u)
+        value |= entry.y << (32u - offset);
+    return value & mask;
+}
+
 GlorInstance GlorDecodeCompactInstance(uint index)
 {
     uint cellIndex = index >> 14u;
     uint local = index & 16383u;
     GlorCell cell = _GlorInstanceCells[cellIndex];
     uint header = _GlorCompactRecords.Load(4u * cellIndex);
-    uint first = header & 0x7fffffffu;
+    uint first = header & 0x3fffffffu;
     if ((header & 0x80000000u) != 0u)
         return GlorDecodeFullInstance(_GlorCompactRecords.Load3(4u * (first + 3u * local)), cell);
+
+    [branch] if ((header & 0x40000000u) != 0u)
+    {
+        uint address = 4u * first;
+        uint widths = _GlorCompactRecords.Load(address);
+        float3 min = asfloat(_GlorCompactRecords.Load3(address + 4u));
+        float3 size = asfloat(_GlorCompactRecords.Load3(address + 16u));
+        uint2 entry = _GlorCompactRecords.Load2(address + 28u + 8u * local);
+        uint xBits = widths & 31u;
+        uint yBits = widths >> 5u;
+        uint zBits = 40u - xBits - yBits;
+        uint3 position = uint3(GlorExtractCoordinate(entry, 0u, xBits),
+            GlorExtractCoordinate(entry, xBits, yBits), GlorExtractCoordinate(entry, xBits + yBits, zBits));
+        float3 divisor = (float3)((1u << uint3(xBits, yBits, zBits)) - 1u);
+        GlorInstance result;
+        result.position = min + size * ((float3)position / divisor);
+        result.scaleAndYaw = entry.y >> 8u;
+        return result;
+    }
 
     uint2 entry = _GlorCompactRecords.Load2(4u * (first + 2u * local));
     uint3 position = uint3(entry.x & 16383u, (entry.x >> 14u) & 4095u, (entry.x >> 26u) | ((entry.y & 255u) << 6u));

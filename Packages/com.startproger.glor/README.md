@@ -1,4 +1,6 @@
-# GLOR 1.1
+# GLOR 1.2 (expFall)
+
+Use the default 1.0 layout for production. The experimental Player flag `-glor12` tests tighter bounds for cells that fail the fixed 1.1 encoding. It allocates 40 bits across XYZ and counts the 28-byte header against savings. Cells retain 12-byte records if the error check fails or the header would cancel the savings.
 
 GLOR renders vegetation and repeated static meshes with GPU instancing. The 1.0 release uses the same rendering and adaptive vegetation streaming as 0.9.5.
 

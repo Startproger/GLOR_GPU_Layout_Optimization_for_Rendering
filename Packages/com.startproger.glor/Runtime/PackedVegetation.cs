@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Unity.Collections;
 using UnityEngine;
@@ -11,6 +12,19 @@ namespace Glor
         internal const int QuantizedStride = 12;
         private const uint CoordinateMask = (1u << 18) - 1;
         private const float MaximumPositionError = 0.002f;
+        private const int RebasedHeaderWords = 7;
+
+        private readonly struct RebasedCell
+        {
+            public readonly Bounds Bounds;
+            public readonly Vector3Int Bits;
+
+            public RebasedCell(Bounds bounds, Vector3Int bits)
+            {
+                Bounds = bounds;
+                Bits = bits;
+            }
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct Instance
@@ -60,7 +74,7 @@ namespace Glor
 
         internal static PackedVegetation Create(NativeArray<int> words, VegetationField.Species[] species,
             VegetationField.Cell[] cells = null, QuantizedInstance[] prepared = null, bool lodBlend = false,
-            bool useWind = false, bool compactTransforms = false)
+            bool useWind = false, bool compactTransforms = false, bool rebasedTransforms = false)
         {
             if (SystemInfo.graphicsShaderLevel < 45)
             {
@@ -89,7 +103,8 @@ namespace Glor
             }
 
             var instances = prepared == null || compactTransforms ? words.Reinterpret<Instance>(sizeof(int)) : default;
-            using var compact = compactTransforms ? PackCompactPositions(instances, cells, prepared) : default;
+            using var compact = compactTransforms
+                ? PackCompactPositions(instances, cells, prepared, rebasedTransforms) : default;
             bool useCompact = compact.IsCreated;
             using var quantized = !useCompact && prepared == null ? PackPositions(instances, cells) : default;
             bool useQuantized = useCompact || prepared != null || quantized.IsCreated;
@@ -151,13 +166,14 @@ namespace Glor
         }
 
         private static NativeArray<uint> PackCompactPositions(NativeArray<Instance> instances,
-            VegetationField.Cell[] cells, QuantizedInstance[] prepared)
+            VegetationField.Cell[] cells, QuantizedInstance[] prepared, bool rebasedTransforms)
         {
             // The indirect draw passes the cell and local index as a single uint.
             if (cells == null || cells.Length > 1 << 18 || instances.Length == 0)
                 return default;
 
             var narrow = new bool[cells.Length];
+            var rebasedCells = rebasedTransforms ? new Dictionary<int, RebasedCell>() : null;
             long wordCount = cells.Length;
             for (int i = 0; i < cells.Length; i++)
             {
@@ -174,6 +190,13 @@ namespace Glor
                         break;
                     }
                 }
+                if (!fits && rebasedCells != null && cell.count > RebasedHeaderWords &&
+                    TryRebaseCell(instances.GetSubArray(cell.first, cell.count), out var layout))
+                {
+                    rebasedCells.Add(i, layout);
+                    fits = true;
+                    wordCount += RebasedHeaderWords;
+                }
                 narrow[i] = fits;
                 wordCount += (long)cell.count * (fits ? 2 : 3);
             }
@@ -189,12 +212,36 @@ namespace Glor
                 for (int i = 0; i < cells.Length; i++)
                 {
                     var cell = cells[i];
-                    packed[i] = (uint)cursor | (narrow[i] ? 0u : 0x80000000u);
+                    RebasedCell layout = default;
+                    bool rebased = rebasedCells != null && rebasedCells.TryGetValue(i, out layout);
+                    uint type = rebased ? 0x40000000u : narrow[i] ? 0u : 0x80000000u;
+                    packed[i] = (uint)cursor | type;
+                    if (rebased)
+                    {
+                        Vector3 min = layout.Bounds.min;
+                        Vector3 size = layout.Bounds.size;
+                        packed[cursor++] = (uint)(layout.Bits.x | (layout.Bits.y << 5));
+                        packed[cursor++] = unchecked((uint)BitConverter.SingleToInt32Bits(min.x));
+                        packed[cursor++] = unchecked((uint)BitConverter.SingleToInt32Bits(min.y));
+                        packed[cursor++] = unchecked((uint)BitConverter.SingleToInt32Bits(min.z));
+                        packed[cursor++] = unchecked((uint)BitConverter.SingleToInt32Bits(size.x));
+                        packed[cursor++] = unchecked((uint)BitConverter.SingleToInt32Bits(size.y));
+                        packed[cursor++] = unchecked((uint)BitConverter.SingleToInt32Bits(size.z));
+                    }
                     for (int j = cell.first; j < cell.first + cell.count; j++)
                     {
                         var instance = instances[j];
                         uint attributes = instance.scaleAndYaw & 0xFFFFFFu;
-                        if (narrow[i])
+                        if (rebased)
+                        {
+                            TryEncodePosition(instance.position, layout.Bounds, Mask(layout.Bits.x),
+                                Mask(layout.Bits.y), Mask(layout.Bits.z), out uint x, out uint y, out uint z);
+                            ulong coordinates = x | ((ulong)y << layout.Bits.x) |
+                                ((ulong)z << (layout.Bits.x + layout.Bits.y));
+                            packed[cursor++] = (uint)coordinates;
+                            packed[cursor++] = (uint)(coordinates >> 32) | (attributes << 8);
+                        }
+                        else if (narrow[i])
                         {
                             TryEncodePosition(instance.position, cell.bounds, 16383u, 4095u, 16383u,
                                 out uint x, out uint y, out uint z);
@@ -228,6 +275,49 @@ namespace Glor
                     packed.Dispose();
             }
         }
+
+        private static bool TryRebaseCell(NativeArray<Instance> instances, out RebasedCell layout)
+        {
+            Vector3 min = instances[0].position;
+            Vector3 max = min;
+            foreach (var instance in instances)
+            {
+                min = Vector3.Min(min, instance.position);
+                max = Vector3.Max(max, instance.position);
+            }
+            var bounds = new Bounds((min + max) * .5f, max - min);
+            Vector3 size = bounds.size;
+            var best = Vector3Int.zero;
+            double bestError = MaximumPositionError * (double)MaximumPositionError;
+            for (int x = 4; x <= 18; x++)
+            for (int y = 4; y <= 18; y++)
+            {
+                int z = 40 - x - y;
+                if (z < 4 || z > 18)
+                    continue;
+                double dx = size.x / (2d * Mask(x));
+                double dy = size.y / (2d * Mask(y));
+                double dz = size.z / (2d * Mask(z));
+                double error = dx * dx + dy * dy + dz * dz;
+                if (error <= bestError)
+                {
+                    bestError = error;
+                    best = new Vector3Int(x, y, z);
+                }
+            }
+            layout = new RebasedCell(bounds, best);
+            if (best.x == 0)
+                return false;
+            foreach (var instance in instances)
+            {
+                if (!TryEncodePosition(instance.position, bounds, Mask(best.x), Mask(best.y), Mask(best.z),
+                        out _, out _, out _))
+                    return false;
+            }
+            return true;
+        }
+
+        private static uint Mask(int bits) => (1u << bits) - 1u;
 
 #if UNITY_EDITOR
         internal static QuantizedInstance[] PreparePositions(NativeArray<int> words, VegetationField.Cell[] cells)

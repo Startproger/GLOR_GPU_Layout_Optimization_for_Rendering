@@ -97,7 +97,9 @@ namespace Glor
         internal float? ShadowDistanceOverride { get; set; }
         public float EffectiveShadowDistance => ShadowDistanceOverride ?? shadowDistance;
         public static RenderMode Mode { get; set; } = CommandLineMode();
-        public static bool CompactTransformsEnabled { get; } =
+        public static bool RebasedTransformsEnabled { get; } =
+            Array.Exists(Environment.GetCommandLineArgs(), arg => string.Equals(arg, "-glor12", StringComparison.OrdinalIgnoreCase));
+        public static bool CompactTransformsEnabled { get; } = RebasedTransformsEnabled ||
             Array.Exists(Environment.GetCommandLineArgs(), arg => string.Equals(arg, "-glor11", StringComparison.OrdinalIgnoreCase));
         public static bool UsePackedRendering
         {
@@ -421,7 +423,7 @@ namespace Glor
                 packed = PackedVegetation.Create(sorted, species, useQuantized ? sortedCells : null, prepared?.instances,
                     lodBlend: mode is RenderMode.Glor084 or RenderMode.Glor085 or RenderMode.Glor09,
                     useWind: mode is RenderMode.Glor093 or RenderMode.Glor094 or RenderMode.Glor095 or RenderMode.Glor10,
-                    compactTransforms: compactTransforms);
+                    compactTransforms: compactTransforms, rebasedTransforms: RebasedTransformsEnabled);
                 if (packed != null)
                 {
                     cells = sortedCells;
